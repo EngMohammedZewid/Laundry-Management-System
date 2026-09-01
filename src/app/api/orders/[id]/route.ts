@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { orders, orderItems, customers, users, services, items as itemsTable, activityLogs, orderWorkers, workers } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 
 export async function GET(
   request: NextRequest,
@@ -15,7 +15,8 @@ export async function GET(
     }
 
     const { id } = await params;
-    
+    const orderId = parseInt(id);
+
     const [order] = await db
       .select({
         order: orders,
@@ -25,7 +26,7 @@ export async function GET(
       .from(orders)
       .leftJoin(customers, eq(orders.customerId, customers.id))
       .leftJoin(users, eq(orders.createdById, users.id))
-      .where(eq(orders.id, parseInt(id)))
+      .where(eq(orders.id, orderId))
       .limit(1);
 
     if (!order) {
@@ -41,18 +42,21 @@ export async function GET(
       .from(orderItems)
       .leftJoin(services, eq(orderItems.serviceId, services.id))
       .leftJoin(itemsTable, eq(orderItems.itemId, itemsTable.id))
-      .where(eq(orderItems.orderId, parseInt(id)));
+      .where(eq(orderItems.orderId, orderId));
 
     const assignments = await db
       .select({
+        assignment: orderWorkers,
         worker: workers,
       })
       .from(orderWorkers)
       .leftJoin(workers, eq(orderWorkers.workerId, workers.id))
-      .where(eq(orderWorkers.orderId, parseInt(id)));
+      .where(eq(orderWorkers.orderId, orderId))
+      .orderBy(desc(orderWorkers.assignedAt));
 
+    const activeAssignments = assignments.filter((assignment) => assignment.assignment.status === 'assigned');
     const uniqueWorkers = new Map<number, any>();
-    assignments.forEach((assignment) => {
+    activeAssignments.forEach((assignment) => {
       const worker = assignment.worker;
       if (worker && worker.id && !uniqueWorkers.has(worker.id)) {
         uniqueWorkers.set(worker.id, worker);
@@ -63,6 +67,10 @@ export async function GET(
       ...order,
       items: orderItemsList,
       assignedWorkers: Array.from(uniqueWorkers.values()),
+      assignments: assignments.map((entry) => ({
+        ...entry.assignment,
+        worker: entry.worker,
+      })),
     });
   } catch (error) {
     console.error('Get order error:', error);

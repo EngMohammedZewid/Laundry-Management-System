@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { computeExpectedFromLedger } from './pos';
 import { computeInvoiceFinancialSummary, shouldCreateImmediateCashPayment } from './invoice-financials';
 import { computeItemTotal, normalizeItemUnitPrice, resolveOrderItemUnitPrice } from './order-items';
-import { normalizeWorkerAssignmentIds } from './order-workers';
+import { normalizeWorkerAssignmentIds, normalizeAssignmentStage, resolveAssignmentStage, isActiveAssignment } from './order-workers';
 
 describe('computeInvoiceFinancialSummary', () => {
   it('marks a full cash pay-now invoice as paid with a real payment amount', () => {
@@ -100,5 +100,15 @@ describe('order item calculations', () => {
     expect(normalizeWorkerAssignmentIds([4, 4, 7, 4, 9, 7])).toEqual([4, 7, 9]);
     expect(normalizeWorkerAssignmentIds([0, -2, '5', '5', '12'])).toEqual([5, 12]);
     expect(normalizeWorkerAssignmentIds([4, 5, 6], [4, 9])).toEqual([5, 6]);
+  });
+
+  it('normalizes stage names and maps worker roles to the workflow stages', () => {
+    expect(normalizeAssignmentStage('Ironing')).toBe('ironing');
+    expect(normalizeAssignmentStage('')).toBe('general');
+    expect(resolveAssignmentStage('washer')).toBe('washing');
+    expect(resolveAssignmentStage('ironer')).toBe('ironing');
+    expect(resolveAssignmentStage('delivery', 'washing')).toBe('washing');
+    expect(isActiveAssignment({ status: 'assigned' })).toBe(true);
+    expect(isActiveAssignment({ status: 'completed' })).toBe(false);
   });
 });

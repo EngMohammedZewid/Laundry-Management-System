@@ -3,6 +3,7 @@
 import DashboardLayout from '@/components/DashboardLayout';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useEffect, useRef, useState } from 'react';
+import { resolveAssignmentStage } from '@/lib/order-workers';
 import { formatCurrency, formatDate } from '@/lib/utils';
 
 interface Order {
@@ -21,7 +22,9 @@ export default function OrdersPage() {
   const { t, locale } = useLocale();
   const [orders, setOrders] = useState<Order[]>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
-  const [selectedStatus, setSelectedStatus] = useState('all');
+  const defaultActiveStatuses = ['pending', 'processing'];
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(defaultActiveStatuses);
+  const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false);
   const [customerNameSearch, setCustomerNameSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
@@ -36,6 +39,12 @@ export default function OrdersPage() {
   const [pendingLocateOrderId, setPendingLocateOrderId] = useState<number | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<number | null>(null);
   const [locateAnnouncement, setLocateAnnouncement] = useState('');
+  const [assignmentDialogOrderId, setAssignmentDialogOrderId] = useState<number | null>(null);
+  const [assignmentSearch, setAssignmentSearch] = useState('');
+  const [assignmentDepartment, setAssignmentDepartment] = useState('all');
+  const [assignmentPendingWorkerId, setAssignmentPendingWorkerId] = useState<number | null>(null);
+  const [assignmentSuccessWorkerIdsByOrder, setAssignmentSuccessWorkerIdsByOrder] = useState<Record<number, number[]>>({});
+  const [isReadyForDeliveryLoading, setIsReadyForDeliveryLoading] = useState(false);
   const orderRowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
   const clearHighlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearAnnouncementTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,19 +166,25 @@ export default function OrdersPage() {
   const handleLocateOrder = (orderId: number, orderStatus: string) => {
     setPendingLocateOrderId(orderId);
 
-    const hiddenByActiveFilter = selectedStatus !== 'all' && selectedStatus !== orderStatus;
+    const hiddenByActiveFilter = !selectedStatuses.includes(orderStatus);
     if (hiddenByActiveFilter) {
-      setSelectedStatus('all');
+      setSelectedStatuses(defaultActiveStatuses);
     }
   };
 
-  const handleAssignWorkers = async (orderId: number, workerIds: number[]) => {
+  const handleAssignWorkers = async (orderId: number, workerId: number) => {
+    if (assignmentPendingWorkerId === workerId) return;
+
     try {
       setUpdatingId(orderId);
+      setAssignmentPendingWorkerId(workerId);
+      const worker = workers.find((entry) => entry.id === workerId);
+      const stage = resolveAssignmentStage(worker?.name || worker?.role || '', worker?.role || 'general');
+
       const response = await fetch('/api/orders/assign', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, workerIds }),
+        body: JSON.stringify({ orderId, workerIds: [workerId], stage }),
       });
 
       if (!response.ok) {
@@ -177,9 +192,42 @@ export default function OrdersPage() {
         throw new Error(data.error || 'Failed to assign workers');
       }
 
+      setAssignmentSuccessWorkerIdsByOrder((prev) => ({
+        ...prev,
+        [orderId]: [...(prev[orderId] || []), workerId],
+      }));
       await fetchOrders();
+      if (selectedOrderId === orderId) {
+        await openOrderDetails(orderId);
+      }
     } catch (error) {
       console.error('Failed to assign workers:', error);
+    } finally {
+      setAssignmentPendingWorkerId(null);
+      setUpdatingId(null);
+    }
+  };
+
+  const completeAssignment = async (orderId: number, assignmentId?: number, workerId?: number, stage?: string) => {
+    try {
+      setUpdatingId(orderId);
+      const response = await fetch('/api/orders/assign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, assignmentId, workerId, stage, action: 'complete' }),
+      });
+
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || 'Failed to complete assignment');
+      }
+
+      await fetchOrders();
+      if (selectedOrderId === orderId) {
+        await openOrderDetails(orderId);
+      }
+    } catch (error) {
+      console.error('Failed to complete assignment:', error);
     } finally {
       setUpdatingId(null);
     }
@@ -199,18 +247,64 @@ export default function OrdersPage() {
         throw new Error(data.error || 'Failed to update status');
       }
 
+      const updatedOrder = await response.json();
+
+      setOrders((prev) => prev.map((item) => {
+        if (item.order.id !== orderId) return item;
+        return {
+          ...item,
+          order: {
+            ...item.order,
+            ...updatedOrder,
+            status: updatedOrder.status ?? item.order.status,
+          },
+        };
+      }));
+
+      if (selectedOrderId === orderId) {
+        setSelectedOrderDetails((prev: any) => prev ? {
+          ...prev,
+          order: {
+            ...prev.order,
+            ...updatedOrder,
+            status: updatedOrder.status ?? prev.order.status,
+          },
+        } : prev);
+      }
+
       await fetchOrders();
     } catch (error) {
       console.error('Failed to update status:', error);
+      if (selectedOrderId === orderId) {
+        setDetailsError(error instanceof Error ? error.message : 'Failed to update status');
+      }
     } finally {
       setUpdatingId(null);
+      setIsReadyForDeliveryLoading(false);
     }
   };
 
   const normalizedCustomerNameSearch = customerNameSearch.trim().toLowerCase();
+  const statusFilterOptions = [
+    { value: 'pending', label: t('orders.statuses.pending') },
+    { value: 'processing', label: t('orders.statuses.processing') },
+    { value: 'completed', label: t('orders.statuses.completed') },
+    { value: 'delivered', label: t('orders.statuses.delivered') },
+    { value: 'cancelled', label: t('orders.statuses.cancelled') },
+  ];
+
+  const toggleStatusFilter = (status: string) => {
+    setSelectedStatuses((prev) => {
+      const next = prev.includes(status)
+        ? prev.filter((item) => item !== status)
+        : [...prev, status];
+
+      return next.length > 0 ? next : defaultActiveStatuses;
+    });
+  };
 
   const filteredOrders = orders.filter((item) => {
-    const matchesStatus = selectedStatus === 'all' || item.order.status === selectedStatus;
+    const matchesStatus = selectedStatuses.includes(item.order.status);
     if (!matchesStatus) return false;
 
     if (!normalizedCustomerNameSearch) return true;
@@ -228,6 +322,38 @@ export default function OrdersPage() {
     groups[workerLabel].push(item);
     return groups;
   }, {});
+
+  const assignmentDepartmentOptions = Array.from(
+    new Set(
+      workers
+        .map((worker) => worker.role?.trim())
+        .filter((role): role is string => Boolean(role))
+    )
+  );
+
+  const filteredAssignmentWorkers = workers.filter((worker) => {
+    const matchesSearch = !assignmentSearch || worker.name.toLowerCase().includes(assignmentSearch.toLowerCase());
+    const matchesDepartment = assignmentDepartment === 'all' || worker.role === assignmentDepartment;
+    return matchesSearch && matchesDepartment;
+  });
+
+  const assignmentTargetOrder = assignmentDialogOrderId !== null
+    ? orders.find((item) => item.order.id === assignmentDialogOrderId)
+    : null;
+
+  const assignedWorkerIdsForPopup = new Set<number>([
+    ...(assignmentTargetOrder?.assignedWorkers ?? []).map((worker: any) => Number(worker.id)),
+    ...(assignmentDialogOrderId !== null ? assignmentSuccessWorkerIdsByOrder[assignmentDialogOrderId] ?? [] : []),
+  ]);
+
+  const handleMarkReadyForDelivery = async () => {
+    if (!selectedOrderId || selectedOrderDetails?.order?.status === 'completed' || isReadyForDeliveryLoading) {
+      return;
+    }
+
+    setIsReadyForDeliveryLoading(true);
+    await handleStatusChange(selectedOrderId, 'completed');
+  };
 
   const getPaymentStatusLabel = (order: any) => {
     if (order?.paymentMethod === 'partial') return 'Partial';
@@ -410,16 +536,54 @@ export default function OrdersPage() {
               />
             </div>
 
-            <div className="md:min-w-[220px]">
+            <div className="relative md:min-w-[260px]">
               <label className="mb-2 block text-sm font-medium text-gray-700">{t('orders.status')}</label>
-              <select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-right">
-                <option value="all">All</option>
-                <option value="pending">Pending</option>
-                <option value="processing">Processing</option>
-                <option value="completed">Completed</option>
-                <option value="delivered">Delivered</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
+              <button
+                type="button"
+                onClick={() => setIsStatusMenuOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between rounded-lg border border-gray-300 bg-white px-3 py-2 text-right text-gray-900 shadow-sm transition hover:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              >
+                <span className="text-sm">
+                  {selectedStatuses.length === 0
+                    ? 'Pending + In Processing'
+                    : statusFilterOptions
+                        .filter((option) => selectedStatuses.includes(option.value))
+                        .map((option) => option.label)
+                        .join(', ')}
+                </span>
+                <span className="text-xs text-gray-500">▾</span>
+              </button>
+
+              {isStatusMenuOpen && (
+                <div className="absolute z-20 mt-2 w-full rounded-lg border border-gray-200 bg-white p-3 shadow-lg">
+                  <div className="space-y-2">
+                    {statusFilterOptions.map((option) => (
+                      <label key={option.value} className="flex cursor-pointer items-center justify-between gap-3 rounded px-2 py-1.5 hover:bg-gray-50">
+                        <span className="text-sm text-gray-700">{option.label}</span>
+                        <input
+                          type="checkbox"
+                          checked={selectedStatuses.includes(option.value)}
+                          onChange={() => {
+                            toggleStatusFilter(option.value);
+                          }}
+                          className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedStatuses(defaultActiveStatuses);
+                      setIsStatusMenuOpen(false);
+                    }}
+                    className="mt-3 w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+                  >
+                    مسح الاختيارات
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -489,36 +653,18 @@ export default function OrdersPage() {
                         >
                           Details
                         </button>
-                        <select
-                          value={item.order.status}
-                          onChange={(e) => {
-                            const nextStatus = e.target.value;
-                            if (nextStatus !== item.order.status) {
-                              handleStatusChange(item.order.id, nextStatus);
-                            }
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.order.status === 'completed') return;
+                            setAssignmentDialogOrderId(item.order.id);
                           }}
-                          disabled={updatingId === item.order.id}
-                          className="rounded border border-gray-300 px-2 py-1"
+                          disabled={updatingId === item.order.id || item.order.status === 'completed'}
+                          title={item.order.status === 'completed' ? 'لا يمكن تعيين عامل لطلب مكتمل' : undefined}
+                          className="rounded border border-blue-200 bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-gray-300 disabled:bg-gray-100 disabled:text-gray-400"
                         >
-                          <option value="pending">Pending</option>
-                          <option value="processing">Processing</option>
-                          <option value="completed">Completed</option>
-                          <option value="delivered">Delivered</option>
-                        </select>
-                        <select
-                          defaultValue=""
-                          onChange={(e) => {
-                            const selected = e.target.value ? [Number(e.target.value)] : [];
-                            if (selected.length) handleAssignWorkers(item.order.id, selected);
-                          }}
-                          disabled={updatingId === item.order.id}
-                          className="rounded border border-gray-300 px-2 py-1"
-                        >
-                          <option value="">Assign worker</option>
-                          {workers.map((worker) => (
-                            <option key={worker.id} value={worker.id}>{worker.name}</option>
-                          ))}
-                        </select>
+                          تعيين عامل لهذا الطلب
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -577,6 +723,109 @@ export default function OrdersPage() {
           )}
         </div>
 
+        {assignmentDialogOrderId !== null && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div dir={locale === 'ar' ? 'rtl' : 'ltr'} className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl">
+              <div className="flex items-start justify-between border-b border-gray-200 px-6 py-4">
+                <div>
+                  <h2 className="text-xl font-semibold text-gray-900">تعيين عامل لهذا الطلب</h2>
+                  <p className="mt-1 text-sm text-gray-500">
+                    {assignmentTargetOrder?.order?.orderNumber || 'Order'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignmentDialogOrderId(null);
+                    setAssignmentSearch('');
+                    setAssignmentDepartment('all');
+                  }}
+                  className="rounded-full p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-700"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="space-y-4 px-6 py-5">
+                <div>
+                  <label className="mb-2 block text-sm font-medium text-gray-700">البحث عن عامل</label>
+                  <input
+                    type="text"
+                    value={assignmentSearch}
+                    onChange={(e) => setAssignmentSearch(e.target.value)}
+                    placeholder="اكتب اسم العامل..."
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-right text-gray-900 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                  />
+                </div>
+
+                <div className="max-w-xs">
+                  <label className="mb-2 block text-sm font-medium text-gray-700">القسم</label>
+                  <select
+                    value={assignmentDepartment}
+                    onChange={(e) => setAssignmentDepartment(e.target.value)}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-right"
+                  >
+                    <option value="all">الكل</option>
+                    {assignmentDepartmentOptions.map((role) => (
+                      <option key={role} value={role}>{role}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-gray-200">
+                  <table className="min-w-full divide-y divide-gray-200">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="px-4 py-3 text-right text-xs font-medium uppercase text-gray-500">العامل</th>
+                        <th className="px-4 py-3 text-right text-xs font-medium uppercase text-gray-500">القسم / التخصص</th>
+                        <th className="px-4 py-3 text-right text-xs font-medium uppercase text-gray-500">الإجراء</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 bg-white">
+                      {filteredAssignmentWorkers.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="px-4 py-6 text-center text-sm text-gray-500">
+                            لا توجد عمال مطابقة للبحث
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredAssignmentWorkers.map((worker) => {
+                          const isAssigned = assignedWorkerIdsForPopup.has(worker.id);
+                          const isPending = assignmentPendingWorkerId === worker.id;
+
+                          return (
+                            <tr key={worker.id}>
+                              <td className="px-4 py-3 text-right text-sm font-medium text-gray-900">{worker.name}</td>
+                              <td className="px-4 py-3 text-right text-sm text-gray-600">{worker.role || 'عام'}</td>
+                              <td className="px-4 py-3 text-right">
+                                {isAssigned ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-1 text-xs font-medium text-green-700">
+                                    <span aria-hidden="true">✓</span>
+                                    العامل معين بالفعل
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAssignWorkers(assignmentDialogOrderId, worker.id)}
+                                    disabled={isPending || assignmentPendingWorkerId !== null}
+                                    className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
+                                  >
+                                    {isPending ? 'جارٍ ...' : 'تعيين'}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {selectedOrderId && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div dir={locale === 'ar' ? 'rtl' : 'ltr'} className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl">
@@ -621,6 +870,18 @@ export default function OrdersPage() {
                           <div className="font-medium">{t('orders.details.predictedDelivery')}</div>
                           <div className="mt-1 text-gray-600">{selectedOrderDetails.order?.predictedDeliveryDate ? formatDate(selectedOrderDetails.order.predictedDeliveryDate, locale) : t('orders.details.notSet')}</div>
                         </div>
+                        {selectedOrderDetails.order?.status !== 'completed' && (
+                          <div className="mt-4 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={handleMarkReadyForDelivery}
+                              disabled={isReadyForDeliveryLoading || updatingId === selectedOrderId}
+                              className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300"
+                            >
+                              {isReadyForDeliveryLoading ? 'جارٍ ...' : 'جاهز للتسليم'}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -635,10 +896,27 @@ export default function OrdersPage() {
                       <div className="rounded-xl border border-gray-200 p-4">
                         <div className="text-sm font-medium text-gray-500">{t('orders.details.workers')}</div>
                         <div className="mt-2 text-sm text-gray-800">
-                          {selectedOrderDetails.assignedWorkers?.length ? (
-                            <ul className="space-y-1">
-                              {selectedOrderDetails.assignedWorkers.map((worker: any, index: number) => (
-                                <li key={`${worker?.id ?? 'worker'}-${index}`} className="rounded bg-gray-50 px-2 py-1">{worker.name}</li>
+                          {selectedOrderDetails.assignments?.length ? (
+                            <ul className="space-y-2">
+                              {selectedOrderDetails.assignments.map((assignment: any, index: number) => (
+                                <li key={`${assignment?.id ?? 'assignment'}-${index}`} className="rounded bg-gray-50 px-2 py-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-medium">{assignment.worker?.name || 'Worker'}</span>
+                                    <span className="rounded bg-blue-100 px-2 py-0.5 text-[10px] uppercase text-blue-700">{assignment.stage || 'general'}</span>
+                                  </div>
+                                  <div className="mt-1 text-xs text-gray-500">
+                                    {assignment.status === 'assigned' ? 'Active' : 'Completed'}
+                                  </div>
+                                  {assignment.status === 'assigned' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => completeAssignment(selectedOrderId, assignment.id, assignment.workerId, assignment.stage)}
+                                      className="mt-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                                    >
+                                      Mark complete
+                                    </button>
+                                  )}
+                                </li>
                               ))}
                             </ul>
                           ) : (

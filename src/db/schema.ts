@@ -4,6 +4,7 @@ import { relations, sql } from 'drizzle-orm';
 // Enums
 export const userRoleEnum = pgEnum('user_role', ['admin', 'manager', 'cashier', 'worker']);
 export const orderStatusEnum = pgEnum('order_status', ['pending', 'processing', 'ready', 'completed', 'delivered', 'cancelled']);
+export const orderWorkerStatusEnum = pgEnum('order_worker_status', ['assigned', 'completed']);
 export const deliveryMethodEnum = pgEnum('delivery_method', ['pickup', 'delivery']);
 export const paymentMethodEnum = pgEnum('payment_method', ['cash', 'card', 'transfer', 'other']);
 export const paymentStatusEnum = pgEnum('payment_status', ['unpaid', 'partial', 'paid']);
@@ -124,9 +125,16 @@ export const orderWorkers = pgTable('order_workers', {
   id: serial('id').primaryKey(),
   orderId: integer('order_id').notNull().references(() => orders.id, { onDelete: 'cascade' }),
   workerId: integer('worker_id').notNull().references(() => workers.id),
+  stage: varchar('stage', { length: 100 }).notNull().default('general'),
+  status: orderWorkerStatusEnum('status').notNull().default('assigned'),
   assignedAt: timestamp('assigned_at').notNull().defaultNow(),
+  completedAt: timestamp('completed_at'),
   assignedById: integer('assigned_by_id').notNull().references(() => users.id),
-});
+}, (table) => ({
+  activeAssignmentUnique: uniqueIndex('order_workers_active_assignment_unique_idx')
+    .on(table.orderId, table.workerId, table.stage)
+    .where(sql`${table.status} = 'assigned'`),
+}));
 
 // Worker attendance tracking
 export const workerAttendance = pgTable('worker_attendance', {

@@ -31,6 +31,9 @@ export async function ensureOrderColumns() {
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status varchar(50) DEFAULT 'unpaid';`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS down_payment_amount numeric(10,2) DEFAULT 0.00;`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS remaining_balance numeric(10,2) DEFAULT 0.00;`);
+    await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS stage varchar(100) DEFAULT 'general';`);
+    await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS status varchar(50) DEFAULT 'assigned';`);
+    await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS completed_at timestamp;`);
   } catch (error) {
     console.error('Failed to ensure order columns:', error);
   }

@@ -50,10 +50,11 @@ export async function GET(request: NextRequest) {
       const assignments = await db
         .select({
           worker: workers,
+          assignment: orderWorkers,
         })
         .from(orderWorkers)
         .leftJoin(workers, eq(orderWorkers.workerId, workers.id))
-        .where(eq(orderWorkers.orderId, row.order.id));
+        .where(and(eq(orderWorkers.orderId, row.order.id), eq(orderWorkers.status, 'assigned')));
 
       const uniqueWorkers = new Map<number, any>();
       assignments.forEach((assignment) => {
