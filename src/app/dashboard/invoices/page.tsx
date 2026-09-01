@@ -34,6 +34,14 @@ export default function InvoicesPage() {
   const [editingItem, setEditingItem] = useState<any | null>(null);
   const [editForm, setEditForm] = useState({ unitPrice: '', quantity: '' });
   const [saving, setSaving] = useState(false);
+  const [customerNameSearch, setCustomerNameSearch] = useState('');
+
+  const normalizedCustomerNameSearch = customerNameSearch.trim().toLowerCase();
+  const filteredInvoices = invoices.filter((row) => {
+    if (!normalizedCustomerNameSearch) return true;
+    const customerName = String(row.customer?.name || '').trim().toLowerCase();
+    return customerName.includes(normalizedCustomerNameSearch);
+  });
 
   useEffect(() => {
     fetchInvoices();
@@ -149,11 +157,29 @@ export default function InvoicesPage() {
         )}
 
         <div className="bg-white rounded-lg shadow-sm overflow-hidden">
+          <div className="border-b border-gray-200 px-6 py-4">
+            <label htmlFor="customer-name-search" className="mb-2 block text-sm font-medium text-gray-700">
+              {locale === 'en' ? 'Search by customer name' : 'البحث باسم العميل'}
+            </label>
+            <input
+              id="customer-name-search"
+              type="text"
+              value={customerNameSearch}
+              onChange={(e) => setCustomerNameSearch(e.target.value)}
+              placeholder={locale === 'en' ? 'Type customer name...' : 'اكتب اسم العميل...'}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
           {isLoading ? (
             <div className="text-center py-12 text-gray-500">{t('common.loading')}</div>
           ) : invoices.length === 0 ? (
             <div className="text-center py-12 text-gray-500">
               {locale === 'en' ? 'No invoices found' : 'لا توجد فواتير'}
+            </div>
+          ) : filteredInvoices.length === 0 ? (
+            <div className="text-center py-12 text-gray-500">
+              {locale === 'en' ? 'No invoices match this customer name' : 'لا توجد فواتير مطابقة لاسم العميل'}
             </div>
           ) : (
             <table className="w-full">
@@ -170,7 +196,7 @@ export default function InvoicesPage() {
                 </tr>
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
-                {invoices.map((row) => (
+                {filteredInvoices.map((row) => (
                   <tr key={row.invoice.id} className="hover:bg-gray-50">
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{row.invoice.invoiceNumber}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{row.customer?.name || '-'}</td>
