@@ -511,11 +511,21 @@ export default function NewOrderPage() {
       if (response.ok) {
         router.push('/dashboard/orders');
       } else {
-        alert('Failed to create order');
+        let errorMessage = locale === 'ar' ? 'فشل إنشاء الطلب' : 'Failed to create order';
+        const contentType = response.headers.get('content-type') || '';
+
+        if (contentType.includes('application/json')) {
+          const data = await response.json().catch(() => null);
+          if (data?.error) {
+            errorMessage = data.error;
+          }
+        }
+
+        alert(errorMessage);
       }
     } catch (error) {
       console.error('Failed to create order:', error);
-      alert('Failed to create order');
+      alert(error instanceof Error ? error.message : (locale === 'ar' ? 'فشل إنشاء الطلب' : 'Failed to create order'));
     } finally {
       setIsSubmitting(false);
     }
@@ -568,7 +578,7 @@ export default function NewOrderPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
-              <div className={`${formCardClass} xl:col-span-6`}>
+              <div className={`${formCardClass} xl:col-span-6`}> 
                 <div className="mb-5 flex items-center justify-between gap-2 text-lg font-semibold text-slate-900">
                   <div className="flex items-center gap-2">
                     <span>🔍</span>
@@ -584,8 +594,9 @@ export default function NewOrderPage() {
                     <span>إضافة عميل سريع</span>
                   </button>
                 </div>
-                <div className="space-y-4">
-                  <div>
+                <div className="space-y-3">
+                  <div className="flex flex-col gap-4 lg:flex-row">
+                    <div className="lg:basis-[35%]">
                     <label className={labelClass}>ابحث برقم الموبايل</label>
                     <div className="relative">
                       <input
@@ -603,9 +614,9 @@ export default function NewOrderPage() {
                       />
                       <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📱</span>
                     </div>
-                  </div>
+                    </div>
 
-                  <div>
+                    <div className="lg:basis-[65%]">
                     <label className={labelClass}>العميل</label>
                     <div className="relative">
                       <select
@@ -622,6 +633,7 @@ export default function NewOrderPage() {
                         ))}
                       </select>
                       <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-slate-400">⌄</span>
+                    </div>
                     </div>
                   </div>
 
