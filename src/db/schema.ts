@@ -250,6 +250,22 @@ export const invoicePayments = pgTable('invoice_payments', {
   idempotencyUnique: uniqueIndex('invoice_payments_idempotency_key_idx').on(table.idempotencyKey),
 }));
 
+// Manual operating expenses
+export const operatingExpenses = pgTable('operating_expenses', {
+  id: serial('id').primaryKey(),
+  amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
+  paymentMethod: varchar('payment_method', { length: 50 }).notNull(),
+  description: text('description').notNull(),
+  expenseDate: timestamp('expense_date').notNull().defaultNow(),
+  posTransactionId: integer('pos_transaction_id').references(() => posTransactions.id),
+  createdById: integer('created_by_id').notNull().references(() => users.id),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+}, (table) => ({
+  expenseDateIdx: index('operating_expenses_expense_date_idx').on(table.expenseDate),
+  paymentMethodIdx: index('operating_expenses_payment_method_idx').on(table.paymentMethod),
+  posTransactionIdx: index('operating_expenses_pos_transaction_idx').on(table.posTransactionId),
+}));
+
 // Activity/Audit logs
 export const activityLogs = pgTable('activity_logs', {
   id: serial('id').primaryKey(),
