@@ -87,10 +87,11 @@ export const orders = pgTable('orders', {
   downPaymentAmount: decimal('down_payment_amount', { precision: 10, scale: 2 }).default('0.00'),
   remainingBalance: decimal('remaining_balance', { precision: 10, scale: 2 }).default('0.00'),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
   completedAt: timestamp('completed_at'),
   deliveredAt: timestamp('delivered_at'),
+  deliveredById: integer('delivered_by_id').references(() => users.id),
 });
 
 // Order items (line items)

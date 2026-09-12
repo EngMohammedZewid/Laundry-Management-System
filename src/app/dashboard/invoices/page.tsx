@@ -6,6 +6,13 @@ import { useLocale } from '@/contexts/LocaleContext';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { useEffect, useState } from 'react';
 
+const INVOICE_PAYMENT_METHODS = [
+  { value: 'cash', labelAr: 'نقدي', labelEn: 'Cash' },
+  { value: 'card', labelAr: 'بطاقة', labelEn: 'Card' },
+  { value: 'transfer', labelAr: 'تحويل', labelEn: 'Transfer' },
+  { value: 'other', labelAr: 'أخرى', labelEn: 'Other' },
+];
+
 interface InvoiceListRow {
   invoice: any;
   customer: any;
@@ -35,6 +42,11 @@ export default function InvoicesPage() {
   const [editForm, setEditForm] = useState({ unitPrice: '', quantity: '' });
   const [saving, setSaving] = useState(false);
   const [customerNameSearch, setCustomerNameSearch] = useState('');
+  const [deliveryTarget, setDeliveryTarget] = useState<InvoiceListRow | null>(null);
+  const [isCollectPaymentOpen, setIsCollectPaymentOpen] = useState(false);
+  const [isDeliveryConfirmOpen, setIsDeliveryConfirmOpen] = useState(false);
+  const [isActionRunning, setIsActionRunning] = useState(false);
+  const [paymentForm, setPaymentForm] = useState({ amount: '', paymentMethod: 'cash', notes: '' });
 
   const normalizedCustomerNameSearch = customerNameSearch.trim().toLowerCase();
   const filteredInvoices = invoices.filter((row) => {
@@ -81,6 +93,178 @@ export default function InvoicesPage() {
       setError(err instanceof Error ? err.message : 'Failed to load invoice');
     } finally {
       setIsDetailsLoading(false);
+    }
+  };
+
+  const updateInvoiceInList = (updatedInvoice: any, updatedOrder?: any) => {
+    setInvoices((current) =>
+      current.map((row) =>
+        row.invoice.id === updatedInvoice.id
+          ? {
+              ...row,
+              invoice: updatedInvoice,
+              order: updatedOrder ? { ...row.order, ...updatedOrder } : row.order,
+            }
+          : row
+      )
+    );
+  };
+
+  const refreshInvoiceSnapshot = async (invoiceId: number) => {
+    const response = await fetch(`/api/invoices/${invoiceId}`);
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({ error: 'Failed to refresh invoice state' }));
+      throw new Error(data.error || 'Failed to refresh invoice state');
+    }
+
+    const latest = await response.json();
+    updateInvoiceInList(latest.invoice, latest.order);
+    setSelectedInvoice((current) => (current && current.invoice.id === latest.invoice.id ? latest : current));
+    return latest;
+  };
+
+  const isEligibleForDelivery = (row: InvoiceListRow) => {
+    const canDeliver = user?.role === 'admin' || user?.role === 'manager' || user?.role === 'cashier';
+    return canDeliver && row.order?.status === 'completed' && !row.order?.deliveredAt;
+  };
+
+  const startDeliveryFlow = async (row: InvoiceListRow) => {
+    try {
+      setError(null);
+      setIsActionRunning(true);
+      const latest = await refreshInvoiceSnapshot(row.invoice.id);
+
+      if (latest.order?.status === 'delivered' || latest.order?.deliveredAt) {
+        setError(locale === 'ar' ? 'تم تسليم هذا الطلب مسبقاً' : 'This order has already been delivered.');
+        return;
+      }
+
+      if (latest.order?.status !== 'completed') {
+        setError(locale === 'ar' ? 'لا يمكن التسليم إلا بعد اكتمال تجهيز الطلب' : 'Order can only be delivered after completion.');
+        return;
+      }
+
+      setDeliveryTarget({
+        invoice: latest.invoice,
+        customer: latest.customer,
+        order: latest.order,
+        createdBy: latest.createdBy,
+        itemsCount: latest.items?.length || row.itemsCount,
+      });
+
+      const latestBalance = Number(latest.invoice?.balanceDue || 0);
+      if (latestBalance > 0) {
+        setPaymentForm({ amount: latestBalance.toFixed(2), paymentMethod: 'cash', notes: '' });
+        setError(`${locale === 'ar' ? 'لا يمكن تسليم الطلب قبل تحصيل المبلغ المتبقي' : 'Cannot deliver order before collecting remaining balance'} (${formatCurrency(latestBalance, locale)})`);
+        setIsCollectPaymentOpen(true);
+        return;
+      }
+
+      setIsDeliveryConfirmOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start delivery flow');
+    } finally {
+      setIsActionRunning(false);
+    }
+  };
+
+  const submitRemainingPayment = async () => {
+    if (!deliveryTarget) return;
+
+    try {
+      setError(null);
+      setIsActionRunning(true);
+
+      const paymentResponse = await fetch(`/api/invoices/${deliveryTarget.invoice.id}/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'payment',
+          amount: paymentForm.amount,
+          paymentMethod: paymentForm.paymentMethod,
+          notes: paymentForm.notes || null,
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+
+      if (!paymentResponse.ok) {
+        const data = await paymentResponse.json().catch(() => ({ error: 'Failed to collect invoice payment' }));
+        throw new Error(data.error || 'Failed to collect invoice payment');
+      }
+
+      const paymentResult = await paymentResponse.json();
+      if (paymentResult?.invoice) {
+        updateInvoiceInList(paymentResult.invoice);
+      }
+
+      const latest = await refreshInvoiceSnapshot(deliveryTarget.invoice.id);
+      const latestBalance = Number(latest.invoice?.balanceDue || 0);
+      if (latestBalance > 0) {
+        setPaymentForm((current) => ({ ...current, amount: latestBalance.toFixed(2) }));
+        throw new Error(locale === 'ar' ? 'ما زال هناك مبلغ متبقي على الفاتورة' : 'There is still a remaining invoice balance.');
+      }
+
+      setDeliveryTarget((current) =>
+        current
+          ? {
+              ...current,
+              invoice: latest.invoice,
+              order: latest.order,
+            }
+          : current
+      );
+      setIsCollectPaymentOpen(false);
+      setIsDeliveryConfirmOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to collect invoice payment');
+    } finally {
+      setIsActionRunning(false);
+    }
+  };
+
+  const confirmDelivery = async () => {
+    if (!deliveryTarget) return;
+
+    try {
+      setError(null);
+      setIsActionRunning(true);
+
+      const latestBeforeDeliver = await refreshInvoiceSnapshot(deliveryTarget.invoice.id);
+      const latestBalance = Number(latestBeforeDeliver.invoice?.balanceDue || 0);
+      if (latestBeforeDeliver.order?.status !== 'completed') {
+        throw new Error(locale === 'ar' ? 'لا يمكن التسليم إلا بعد اكتمال تجهيز الطلب' : 'Order can only be delivered after completion.');
+      }
+      if (latestBeforeDeliver.order?.status === 'delivered' || latestBeforeDeliver.order?.deliveredAt) {
+        throw new Error(locale === 'ar' ? 'تم تسليم هذا الطلب مسبقاً' : 'This order has already been delivered.');
+      }
+      if (latestBalance > 0) {
+        setPaymentForm((current) => ({ ...current, amount: latestBalance.toFixed(2) }));
+        setIsDeliveryConfirmOpen(false);
+        setIsCollectPaymentOpen(true);
+        throw new Error(locale === 'ar' ? 'لا يمكن تسليم الطلب قبل تحصيل المبلغ المتبقي' : 'Cannot deliver order before collecting remaining balance.');
+      }
+
+      const deliverResponse = await fetch(`/api/invoices/${deliveryTarget.invoice.id}/deliver`, {
+        method: 'POST',
+      });
+
+      if (!deliverResponse.ok) {
+        const data = await deliverResponse.json().catch(() => ({ error: 'Failed to deliver order' }));
+        throw new Error(data.error || 'Failed to deliver order');
+      }
+
+      setIsDeliveryConfirmOpen(false);
+      setIsCollectPaymentOpen(false);
+      setDeliveryTarget(null);
+      await fetchInvoices();
+
+      if (selectedInvoice) {
+        await openInvoice(selectedInvoice.invoice.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to deliver order');
+    } finally {
+      setIsActionRunning(false);
     }
   };
 
@@ -214,6 +398,20 @@ export default function InvoicesPage() {
                         >
                           {locale === 'en' ? 'View' : 'عرض'}
                         </button>
+                        {isEligibleForDelivery(row) ? (
+                          <button
+                            type="button"
+                            onClick={() => startDeliveryFlow(row)}
+                            disabled={isActionRunning}
+                            className="text-amber-700 hover:text-amber-900 disabled:cursor-not-allowed disabled:text-amber-300"
+                          >
+                            {locale === 'en' ? 'Deliver Order' : 'تسليم الأوردر'}
+                          </button>
+                        ) : row.order?.status === 'delivered' || row.order?.deliveredAt ? (
+                          <span className="text-xs font-semibold text-emerald-700">
+                            {locale === 'en' ? 'Already delivered' : 'تم التسليم'}
+                          </span>
+                        ) : null}
                         {user?.role === 'admin' && (
                           <button
                             type="button"
@@ -358,6 +556,113 @@ export default function InvoicesPage() {
                 <button
                   type="button"
                   onClick={closeEditItem}
+                  className="flex-1 rounded-lg bg-gray-200 px-4 py-2 text-gray-800 hover:bg-gray-300"
+                >
+                  {t('common.cancel')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isCollectPaymentOpen && deliveryTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl" dir={locale === 'ar' ? 'rtl' : 'ltr'}>
+              <h3 className="text-lg font-semibold text-gray-900">{locale === 'en' ? 'Collect Remaining Payment' : 'تحصيل المبلغ المتبقي'}</h3>
+              <p className="mt-2 text-sm text-gray-600">
+                {locale === 'en' ? 'Cannot deliver before collecting remaining amount.' : 'لا يمكن تسليم الطلب قبل تحصيل المبلغ المتبقي'}
+              </p>
+              <p className="mt-1 text-sm font-semibold text-amber-700">
+                {locale === 'en' ? 'Remaining:' : 'المتبقي:'} {formatCurrency(deliveryTarget.invoice.balanceDue, locale)}
+              </p>
+
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">{locale === 'en' ? 'Amount' : 'المبلغ'}</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={paymentForm.amount}
+                    onChange={(e) => setPaymentForm((current) => ({ ...current, amount: e.target.value }))}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">{locale === 'en' ? 'Payment Method' : 'طريقة الدفع'}</label>
+                  <select
+                    value={paymentForm.paymentMethod}
+                    onChange={(e) => setPaymentForm((current) => ({ ...current, paymentMethod: e.target.value }))}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {INVOICE_PAYMENT_METHODS.map((method) => (
+                      <option key={method.value} value={method.value}>
+                        {locale === 'en' ? method.labelEn : method.labelAr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">{locale === 'en' ? 'Notes' : 'ملاحظات'}</label>
+                  <textarea
+                    value={paymentForm.notes}
+                    onChange={(e) => setPaymentForm((current) => ({ ...current, notes: e.target.value }))}
+                    rows={3}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-6 flex gap-3">
+                <button
+                  type="button"
+                  onClick={submitRemainingPayment}
+                  disabled={isActionRunning}
+                  className="flex-1 rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
+                >
+                  {isActionRunning ? (locale === 'en' ? 'Processing...' : 'جاري التحصيل...') : (locale === 'en' ? 'Collect Payment' : 'تحصيل المبلغ')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCollectPaymentOpen(false);
+                    setDeliveryTarget(null);
+                  }}
+                  className="flex-1 rounded-lg bg-gray-200 px-4 py-2 text-gray-800 hover:bg-gray-300"
+                >
+                  {t('common.cancel')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isDeliveryConfirmOpen && deliveryTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl" dir={locale === 'ar' ? 'rtl' : 'ltr'}>
+              <h3 className="text-lg font-semibold text-gray-900">{locale === 'en' ? 'Delivery Confirmation' : 'تأكيد تسليم الطلب'}</h3>
+              <p className="mt-3 text-sm text-gray-700">
+                {locale === 'en' ? 'Are you sure you want to deliver this order to the customer?' : 'هل أنت متأكد من تسليم الطلب للعميل؟'}
+              </p>
+              <p className="mt-2 text-sm text-gray-600">
+                {locale === 'en' ? 'Order number:' : 'رقم الطلب:'} <span className="font-semibold text-gray-900">{deliveryTarget.order?.orderNumber}</span>
+              </p>
+
+              <div className="mt-6 flex gap-3">
+                <button
+                  type="button"
+                  onClick={confirmDelivery}
+                  disabled={isActionRunning}
+                  className="flex-1 rounded-lg bg-emerald-600 px-4 py-2 text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300"
+                >
+                  {isActionRunning ? (locale === 'en' ? 'Delivering...' : 'جاري التسليم...') : (locale === 'en' ? 'Confirm Delivery' : 'تأكيد التسليم')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDeliveryConfirmOpen(false);
+                    setDeliveryTarget(null);
+                  }}
                   className="flex-1 rounded-lg bg-gray-200 px-4 py-2 text-gray-800 hover:bg-gray-300"
                 >
                   {t('common.cancel')}
