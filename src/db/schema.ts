@@ -87,10 +87,11 @@ export const orders = pgTable('orders', {
   downPaymentAmount: decimal('down_payment_amount', { precision: 10, scale: 2 }).default('0.00'),
   remainingBalance: decimal('remaining_balance', { precision: 10, scale: 2 }).default('0.00'),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
   completedAt: timestamp('completed_at'),
   deliveredAt: timestamp('delivered_at'),
+  deliveredById: integer('delivered_by_id').references(() => users.id),
 });
 
 // Order items (line items)
@@ -247,6 +248,22 @@ export const invoicePayments = pgTable('invoice_payments', {
   refundedPaymentRef: index('invoice_payments_refunded_payment_idx').on(table.refundedPaymentId),
   invoiceCreatedAtIdx: index('invoice_payments_invoice_created_at_idx').on(table.invoiceId, table.createdAt),
   idempotencyUnique: uniqueIndex('invoice_payments_idempotency_key_idx').on(table.idempotencyKey),
+}));
+
+// Manual operating expenses
+export const operatingExpenses = pgTable('operating_expenses', {
+  id: serial('id').primaryKey(),
+  amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
+  paymentMethod: varchar('payment_method', { length: 50 }).notNull(),
+  description: text('description').notNull(),
+  expenseDate: timestamp('expense_date').notNull().defaultNow(),
+  posTransactionId: integer('pos_transaction_id').references(() => posTransactions.id),
+  createdById: integer('created_by_id').notNull().references(() => users.id),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+}, (table) => ({
+  expenseDateIdx: index('operating_expenses_expense_date_idx').on(table.expenseDate),
+  paymentMethodIdx: index('operating_expenses_payment_method_idx').on(table.paymentMethod),
+  posTransactionIdx: index('operating_expenses_pos_transaction_idx').on(table.posTransactionId),
 }));
 
 // Activity/Audit logs

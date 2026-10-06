@@ -25,12 +25,32 @@ export const db = drizzle(pool);
 
 export async function ensureOrderColumns() {
   try {
+    await pool.query(`ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'delivered';`);
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'orders'
+            AND column_name = 'created_at'
+            AND data_type = 'timestamp without time zone'
+        ) THEN
+          ALTER TABLE orders
+            ALTER COLUMN created_at TYPE timestamptz
+            USING created_at AT TIME ZONE 'Africa/Cairo';
+        END IF;
+      END
+      $$;
+    `);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS predicted_delivery_date date;`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method varchar(50) DEFAULT 'cash';`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_sub_type varchar(50);`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status varchar(50) DEFAULT 'unpaid';`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS down_payment_amount numeric(10,2) DEFAULT 0.00;`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS remaining_balance numeric(10,2) DEFAULT 0.00;`);
+    await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_by_id integer REFERENCES users(id);`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS stage varchar(100) DEFAULT 'general';`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS status varchar(50) DEFAULT 'assigned';`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS completed_at timestamp;`);
@@ -39,4 +59,27 @@ export async function ensureOrderColumns() {
   }
 }
 
+export async function ensureFinancialTables() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS operating_expenses (
+        id serial PRIMARY KEY,
+        amount numeric(10,2) NOT NULL,
+        payment_method varchar(50) NOT NULL,
+        description text NOT NULL,
+        expense_date timestamp NOT NULL DEFAULT now(),
+        pos_transaction_id integer REFERENCES pos_transactions(id),
+        created_by_id integer NOT NULL REFERENCES users(id),
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+    `);
+    await pool.query(`CREATE INDEX IF NOT EXISTS operating_expenses_expense_date_idx ON operating_expenses (expense_date);`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS operating_expenses_payment_method_idx ON operating_expenses (payment_method);`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS operating_expenses_pos_transaction_idx ON operating_expenses (pos_transaction_id);`);
+  } catch (error) {
+    console.error('Failed to ensure financial tables:', error);
+  }
+}
+
 void ensureOrderColumns();
+void ensureFinancialTables();

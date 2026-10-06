@@ -5,7 +5,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, formatDate } from '@/lib/utils';
 
 interface Customer {
   id: number;
@@ -44,6 +44,13 @@ interface Worker {
   name: string;
 }
 
+interface ReceiptPreviewData {
+  order: any;
+  customer: any;
+  items: any[];
+  invoice: any | null;
+}
+
 export default function NewOrderPage() {
   const { t, locale } = useLocale();
   const { user } = useAuth();
@@ -56,6 +63,9 @@ export default function NewOrderPage() {
   const [pricing, setPricing] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isReceiptPreviewOpen, setIsReceiptPreviewOpen] = useState(false);
+  const [isReceiptPreviewLoading, setIsReceiptPreviewLoading] = useState(false);
+  const [receiptPreviewData, setReceiptPreviewData] = useState<ReceiptPreviewData | null>(null);
 
   const [formData, setFormData] = useState({
     customerId: '',
@@ -467,6 +477,49 @@ export default function NewOrderPage() {
     return subtotal - discount + deliveryFee;
   };
 
+  const loadReceiptPreviewData = async (orderId: number, fallbackInvoice: any | null = null) => {
+    setIsReceiptPreviewLoading(true);
+
+    try {
+      const [orderResponse, invoiceResponse] = await Promise.all([
+        fetch(`/api/orders/${orderId}`),
+        fetch(`/api/invoices?orderId=${orderId}`),
+      ]);
+
+      if (!orderResponse.ok) {
+        const data = await orderResponse.json().catch(() => null);
+        throw new Error(data?.error || (locale === 'ar' ? 'تعذر تحميل بيانات الطلب للإيصال' : 'Failed to load order data for receipt'));
+      }
+
+      if (!invoiceResponse.ok) {
+        const data = await invoiceResponse.json().catch(() => null);
+        throw new Error(data?.error || (locale === 'ar' ? 'تعذر تحميل بيانات الفاتورة للإيصال' : 'Failed to load invoice data for receipt'));
+      }
+
+      const orderDetails = await orderResponse.json();
+      const invoiceRows = await invoiceResponse.json();
+      const latestInvoice = Array.isArray(invoiceRows) && invoiceRows.length > 0 ? (invoiceRows[0]?.invoice ?? null) : null;
+
+      setReceiptPreviewData({
+        order: orderDetails.order,
+        customer: orderDetails.customer,
+        items: orderDetails.items || [],
+        invoice: latestInvoice || fallbackInvoice || null,
+      });
+    } finally {
+      setIsReceiptPreviewLoading(false);
+    }
+  };
+
+  const handleCloseReceiptPreview = () => {
+    setIsReceiptPreviewOpen(false);
+    router.push('/dashboard/orders');
+  };
+
+  const handlePrintBothReceipts = () => {
+    window.print();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -509,13 +562,31 @@ export default function NewOrderPage() {
       });
 
       if (response.ok) {
-        router.push('/dashboard/orders');
+        const createdPayload = await response.json().catch(() => null);
+        const createdOrderId = Number(createdPayload?.order?.id);
+
+        if (!Number.isFinite(createdOrderId) || createdOrderId <= 0) {
+          throw new Error(locale === 'ar' ? 'تم إنشاء الطلب ولكن تعذر تحميل بيانات الإيصال' : 'Order created but failed to load receipt data');
+        }
+
+        await loadReceiptPreviewData(createdOrderId, createdPayload?.invoice ?? null);
+        setIsReceiptPreviewOpen(true);
       } else {
-        alert('Failed to create order');
+        let errorMessage = locale === 'ar' ? 'فشل إنشاء الطلب' : 'Failed to create order';
+        const contentType = response.headers.get('content-type') || '';
+
+        if (contentType.includes('application/json')) {
+          const data = await response.json().catch(() => null);
+          if (data?.error) {
+            errorMessage = data.error;
+          }
+        }
+
+        alert(errorMessage);
       }
     } catch (error) {
       console.error('Failed to create order:', error);
-      alert('Failed to create order');
+      alert(error instanceof Error ? error.message : (locale === 'ar' ? 'فشل إنشاء الطلب' : 'Failed to create order'));
     } finally {
       setIsSubmitting(false);
     }
@@ -529,6 +600,27 @@ export default function NewOrderPage() {
   const getItemName = (id: number) => {
     const item = items.find(i => i.id === id);
     return item ? (locale === 'en' ? item.nameEn : item.nameAr) : '';
+  };
+
+  const receiptItems = receiptPreviewData?.items || [];
+  const receiptSubtotal = receiptItems.reduce((sum: number, row: any) => sum + Number(row.orderItem?.totalPrice || 0), 0);
+  const receiptDiscount = Number(receiptPreviewData?.order?.discountAmount || 0);
+  const receiptDeliveryFee = Number(receiptPreviewData?.order?.deliveryFee || 0);
+  const receiptFinalTotal = Number(receiptPreviewData?.order?.totalAmount || receiptPreviewData?.invoice?.totalAmount || 0);
+  const isDeliveryOrder = receiptPreviewData?.order?.deliveryMethod === 'delivery';
+
+  const getReceiptServiceName = (row: any) => {
+    if (locale === 'ar') {
+      return row?.service?.nameAr || row?.service?.nameEn || '-';
+    }
+    return row?.service?.nameEn || row?.service?.nameAr || '-';
+  };
+
+  const getReceiptItemName = (row: any) => {
+    if (locale === 'ar') {
+      return row?.item?.nameAr || row?.item?.nameEn || '-';
+    }
+    return row?.item?.nameEn || row?.item?.nameAr || '-';
   };
 
   const formCardClass = 'rounded-2xl border border-slate-200 bg-[#F8F9FA] p-5 shadow-sm';
@@ -568,7 +660,7 @@ export default function NewOrderPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
-              <div className={`${formCardClass} xl:col-span-6`}>
+              <div className={`${formCardClass} xl:col-span-6`}> 
                 <div className="mb-5 flex items-center justify-between gap-2 text-lg font-semibold text-slate-900">
                   <div className="flex items-center gap-2">
                     <span>🔍</span>
@@ -584,8 +676,9 @@ export default function NewOrderPage() {
                     <span>إضافة عميل سريع</span>
                   </button>
                 </div>
-                <div className="space-y-4">
-                  <div>
+                <div className="space-y-3">
+                  <div className="flex flex-col gap-4 lg:flex-row">
+                    <div className="lg:basis-[35%]">
                     <label className={labelClass}>ابحث برقم الموبايل</label>
                     <div className="relative">
                       <input
@@ -603,9 +696,9 @@ export default function NewOrderPage() {
                       />
                       <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📱</span>
                     </div>
-                  </div>
+                    </div>
 
-                  <div>
+                    <div className="lg:basis-[65%]">
                     <label className={labelClass}>العميل</label>
                     <div className="relative">
                       <select
@@ -622,6 +715,7 @@ export default function NewOrderPage() {
                         ))}
                       </select>
                       <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-slate-400">⌄</span>
+                    </div>
                     </div>
                   </div>
 
@@ -1140,6 +1234,202 @@ export default function NewOrderPage() {
             </div>
           </div>
         )}
+
+        {isReceiptPreviewOpen && (
+          <div
+            className="receipt-preview-overlay fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+            aria-modal="true"
+            role="dialog"
+          >
+            <div
+              className="receipt-preview-container w-full max-w-6xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+              dir={locale === 'ar' ? 'rtl' : 'ltr'}
+            >
+              <div className="receipt-preview-actions flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <h3 className="text-xl font-bold text-slate-900">معاينة الإيصالات</h3>
+                <button
+                  type="button"
+                  onClick={handleCloseReceiptPreview}
+                  className="receipt-preview-close inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-700"
+                  aria-label="إغلاق"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="max-h-[75vh] overflow-y-auto p-6">
+                {isReceiptPreviewLoading ? (
+                  <div className="py-10 text-center text-slate-500">{t('common.loading')}</div>
+                ) : !receiptPreviewData ? (
+                  <div className="py-10 text-center text-slate-500">{locale === 'ar' ? 'لا توجد بيانات للإيصال' : 'No receipt data available'}</div>
+                ) : (
+                  <div id="dual-receipt-print-root" className="space-y-6">
+                    <div className="receipt-grid grid grid-cols-1 gap-6 xl:grid-cols-2">
+                      <section className="receipt-panel rounded-xl border border-slate-200 p-5">
+                        <h4 className="mb-4 text-lg font-bold text-slate-900">إيصال العميل</h4>
+
+                        <div className="mb-4 grid grid-cols-1 gap-2 text-sm text-slate-700">
+                          <p><span className="font-semibold">رقم الطلب:</span> {receiptPreviewData.order?.orderNumber || '-'}</p>
+                          <p><span className="font-semibold">اسم العميل:</span> {receiptPreviewData.customer?.name || '-'}</p>
+                          <p><span className="font-semibold">رقم الهاتف:</span> {receiptPreviewData.customer?.phone || '-'}</p>
+                          <p><span className="font-semibold">تاريخ الطلب:</span> {receiptPreviewData.order?.createdAt ? formatDate(receiptPreviewData.order.createdAt, locale) : '-'}</p>
+                        </div>
+
+                        <div className="overflow-x-auto rounded-lg border border-slate-200">
+                          <table className="min-w-full text-sm">
+                            <thead className="bg-slate-50">
+                              <tr>
+                                <th className="px-3 py-2 text-right font-semibold text-slate-700">الصنف</th>
+                                <th className="px-3 py-2 text-right font-semibold text-slate-700">الخدمة</th>
+                                <th className="px-3 py-2 text-center font-semibold text-slate-700">الكمية</th>
+                                <th className="px-3 py-2 text-right font-semibold text-slate-700">سعر الوحدة</th>
+                                <th className="px-3 py-2 text-right font-semibold text-slate-700">الإجمالي</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {receiptItems.map((row: any) => (
+                                <tr key={row.orderItem?.id} className="border-t border-slate-200">
+                                  <td className="px-3 py-2 text-slate-800">{getReceiptItemName(row)}</td>
+                                  <td className="px-3 py-2 text-slate-800">{getReceiptServiceName(row)}</td>
+                                  <td className="px-3 py-2 text-center text-slate-800">{row.orderItem?.quantity ?? '-'}</td>
+                                  <td className="px-3 py-2 text-slate-800">{formatCurrency(row.orderItem?.unitPrice || 0, locale)}</td>
+                                  <td className="px-3 py-2 font-medium text-slate-900">{formatCurrency(row.orderItem?.totalPrice || 0, locale)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div className="mt-4 space-y-2 text-sm text-slate-800">
+                          <p className="flex items-center justify-between"><span>الإجمالي الفرعي</span><span>{formatCurrency(receiptSubtotal, locale)}</span></p>
+                          {receiptDiscount > 0 && (
+                            <p className="flex items-center justify-between"><span>الخصم</span><span>-{formatCurrency(receiptDiscount, locale)}</span></p>
+                          )}
+                          {isDeliveryOrder && (
+                            <p className="flex items-center justify-between"><span>رسوم التوصيل</span><span>{formatCurrency(receiptDeliveryFee, locale)}</span></p>
+                          )}
+                          <p className="flex items-center justify-between border-t border-slate-200 pt-2 text-base font-bold"><span>الإجمالي النهائي</span><span>{formatCurrency(receiptFinalTotal, locale)}</span></p>
+                        </div>
+
+                        {isDeliveryOrder && receiptPreviewData.order?.deliveryAddress && (
+                          <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+                            <p className="font-semibold">عنوان التوصيل</p>
+                            <p className="mt-1">{receiptPreviewData.order.deliveryAddress}</p>
+                          </div>
+                        )}
+
+                        <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
+                          المغسلة غير مسؤولة عن الملابس بعد مرور يومين من تاريخ استلام الطلب
+                        </div>
+                      </section>
+
+                      <section className="receipt-panel receipt-worker rounded-xl border border-slate-200 p-5">
+                        <h4 className="mb-4 text-lg font-bold text-slate-900">إيصال العامل</h4>
+
+                        <div className="mb-4 grid grid-cols-1 gap-2 text-sm text-slate-700">
+                          <p><span className="font-semibold">رقم الطلب:</span> {receiptPreviewData.order?.orderNumber || '-'}</p>
+                        </div>
+
+                        <div className="overflow-x-auto rounded-lg border border-slate-200">
+                          <table className="min-w-full text-sm">
+                            <thead className="bg-slate-50">
+                              <tr>
+                                <th className="px-3 py-2 text-right font-semibold text-slate-700">الصنف</th>
+                                <th className="px-3 py-2 text-right font-semibold text-slate-700">الخدمة</th>
+                                <th className="px-3 py-2 text-center font-semibold text-slate-700">الكمية</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {receiptItems.map((row: any) => (
+                                <tr key={`worker-${row.orderItem?.id}`} className="border-t border-slate-200">
+                                  <td className="px-3 py-2 text-slate-800">{getReceiptItemName(row)}</td>
+                                  <td className="px-3 py-2 text-slate-800">{getReceiptServiceName(row)}</td>
+                                  <td className="px-3 py-2 text-center text-slate-800">{row.orderItem?.quantity ?? '-'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="receipt-preview-actions flex items-center justify-between gap-3 border-t border-slate-200 px-6 py-4">
+                <button
+                  type="button"
+                  onClick={handleCloseReceiptPreview}
+                  className="rounded-lg bg-slate-200 px-4 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-300"
+                >
+                  {locale === 'ar' ? 'إغلاق' : 'Close'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintBothReceipts}
+                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+                >
+                  طباعة الإيصالين
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <style jsx global>{`
+          @media print {
+            body * {
+              visibility: hidden;
+            }
+
+            #dual-receipt-print-root,
+            #dual-receipt-print-root * {
+              visibility: visible;
+            }
+
+            .receipt-preview-overlay {
+              position: static !important;
+              background: transparent !important;
+              padding: 0 !important;
+            }
+
+            .receipt-preview-container {
+              width: 100% !important;
+              max-width: none !important;
+              border: none !important;
+              border-radius: 0 !important;
+              box-shadow: none !important;
+            }
+
+            #dual-receipt-print-root {
+              position: absolute;
+              inset: 0;
+              width: 100%;
+              padding: 16px;
+              background: #fff;
+            }
+
+            .receipt-grid {
+              display: block !important;
+            }
+
+            .receipt-panel {
+              break-inside: avoid;
+              page-break-inside: avoid;
+              margin-bottom: 16px;
+            }
+
+            .receipt-worker {
+              break-before: page;
+              page-break-before: always;
+            }
+
+            .receipt-preview-actions,
+            .receipt-preview-close {
+              display: none !important;
+            }
+          }
+        `}</style>
       </div>
     </DashboardLayout>
   );

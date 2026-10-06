@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from '@/db';
+import { db, ensureOrderColumns } from '@/db';
 import { customers, invoiceItems, invoices, items as itemsTable, orderItems, orders, services, users } from '@/db/schema';
 import { getAuthUser, isAdmin } from '@/lib/auth';
 import { generateInvoiceNumber } from '@/lib/utils';
@@ -13,6 +13,8 @@ function computePaymentStatus(totalAmount: number, paidAmount: number) {
 
 export async function GET(request: NextRequest) {
   try {
+    await ensureOrderColumns();
+
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -58,6 +60,8 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    await ensureOrderColumns();
+
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
