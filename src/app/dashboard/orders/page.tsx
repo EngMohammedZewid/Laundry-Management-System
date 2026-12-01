@@ -347,7 +347,8 @@ export default function OrdersPage() {
   ]);
 
   const handleMarkReadyForDelivery = async () => {
-    if (!selectedOrderId || selectedOrderDetails?.order?.status === 'completed' || isReadyForDeliveryLoading) {
+    // Only an order being worked on can be marked ready; pending, delivered or cancelled orders can't.
+    if (!selectedOrderId || selectedOrderDetails?.order?.status !== 'processing' || isReadyForDeliveryLoading) {
       return;
     }
 
@@ -870,7 +871,7 @@ export default function OrdersPage() {
                           <div className="font-medium">{t('orders.details.predictedDelivery')}</div>
                           <div className="mt-1 text-gray-600">{selectedOrderDetails.order?.predictedDeliveryDate ? formatDate(selectedOrderDetails.order.predictedDeliveryDate, locale) : t('orders.details.notSet')}</div>
                         </div>
-                        {selectedOrderDetails.order?.status !== 'completed' && (
+                        {selectedOrderDetails.order?.status === 'processing' && (
                           <div className="mt-4 flex justify-end">
                             <button
                               type="button"

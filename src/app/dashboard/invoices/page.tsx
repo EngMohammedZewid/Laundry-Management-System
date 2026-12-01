@@ -246,6 +246,7 @@ export default function InvoicesPage() {
 
       const deliverResponse = await fetch(`/api/invoices/${deliveryTarget.invoice.id}/deliver`, {
         method: 'POST',
+        headers: { 'Accept-Language': locale },
       });
 
       if (!deliverResponse.ok) {
