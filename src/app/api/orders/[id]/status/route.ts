@@ -1,18 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db, ensureOrderColumns } from '@/db';
-import { orders, activityLogs, invoices } from '@/db/schema';
+import { orders, activityLogs } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
+import { DeliveryError, deliverOrder } from '@/lib/order-delivery';
+import { detectRequestLocale } from '@/lib/request-locale';
 
+// "delivered" is only reachable from "completed" (ready), through deliverOrder().
 const allowedTransitions: Record<string, string[]> = {
   pending: ['processing', 'cancelled'],
-  processing: ['completed', 'delivered', 'cancelled'],
+  processing: ['completed', 'cancelled'],
   completed: ['delivered', 'cancelled'],
   delivered: [],
   cancelled: [],
 };
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const locale = detectRequestLocale(request);
+
   try {
     await ensureOrderColumns();
 
@@ -51,19 +56,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     if (nextStatus === 'delivered') {
-      const [linkedInvoice] = await db.select().from(invoices).where(eq(invoices.orderId, Number(id))).limit(1);
-      if (!linkedInvoice) {
-        return NextResponse.json({ error: 'Invoice not found for this order' }, { status: 404 });
-      }
-
-      const balanceDue = Number(linkedInvoice.balanceDue || 0);
-      if (!Number.isFinite(balanceDue) || balanceDue > 0) {
-        return NextResponse.json({ error: 'لا يمكن تسليم الطلب قبل تحصيل المبلغ المتبقي' }, { status: 409 });
-      }
-
-      if (order.deliveredAt) {
-        return NextResponse.json({ error: 'تم تسليم هذا الطلب مسبقاً' }, { status: 409 });
-      }
+      // Same rules as the delivery screen: role check, invoice fully paid, row locks.
+      const result = await db.transaction((tx) => deliverOrder(tx, { orderId: Number(id), user, input: {} }));
+      return NextResponse.json(result.order);
     }
 
     const updateData: any = {
@@ -75,16 +70,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       updateData.completedAt = new Date();
     }
 
-    if (nextStatus === 'delivered') {
-      updateData.deliveredAt = new Date();
-      updateData.deliveredById = user.id;
-    }
-
-    const deliveryWhereClause = nextStatus === 'delivered'
-      ? and(eq(orders.id, Number(id)), eq(orders.status, currentStatus as any))
-      : eq(orders.id, Number(id));
-
-    const [updatedOrder] = await db.update(orders).set(updateData).where(deliveryWhereClause as any).returning();
+    const [updatedOrder] = await db.update(orders).set(updateData).where(eq(orders.id, Number(id))).returning();
 
     if (!updatedOrder) {
       return NextResponse.json({ error: 'Order status changed, refresh and retry.' }, { status: 409 });
@@ -100,6 +86,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     return NextResponse.json(updatedOrder);
   } catch (error) {
+    if (error instanceof DeliveryError) {
+      return NextResponse.json({ error: error.messageFor(locale), code: error.code }, { status: error.status });
+    }
     console.error('Update order status error:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }

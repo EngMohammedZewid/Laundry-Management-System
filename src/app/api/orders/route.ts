@@ -156,8 +156,14 @@ export async function POST(request: NextRequest) {
 
     const subtotal = normalizedOrderItems.reduce((sum, item) => sum + item.totalPrice, 0);
 
-    const discountAmount = Math.max(0, Number(discount || 0));
-    const deliveryFeeAmount = Math.max(0, Number(deliveryFee || 0));
+    const requestedDiscount = Number(discount || 0);
+    const requestedDeliveryFee = Number(deliveryFee || 0);
+    if (!Number.isFinite(requestedDiscount) || !Number.isFinite(requestedDeliveryFee)) {
+      return NextResponse.json({ error: 'Discount and delivery fee must be valid numbers' }, { status: 400 });
+    }
+    // Same rule as the new-order form: the discount can never exceed the items subtotal.
+    const discountAmount = Math.min(Math.max(0, requestedDiscount), subtotal);
+    const deliveryFeeAmount = Math.max(0, requestedDeliveryFee);
     const totalAmount = subtotal - discountAmount + deliveryFeeAmount;
     const initialStatus = workerId ? 'processing' : 'pending';
     const normalizedPaymentMethod = String(paymentMethod || 'cash').toLowerCase();

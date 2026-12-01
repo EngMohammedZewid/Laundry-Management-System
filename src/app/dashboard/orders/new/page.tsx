@@ -4,7 +4,7 @@ import DashboardLayout from '@/components/DashboardLayout';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatCurrency, formatDate } from '@/lib/utils';
 
 interface Customer {
@@ -85,19 +85,15 @@ export default function NewOrderPage() {
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
   const [itemSearch, setItemSearch] = useState('');
-  const [editingItemIndex, setEditingItemIndex] = useState<number | null>(null);
+  // Raw text of a unit-price input while an admin is typing in it, keyed by row index.
+  const [priceDrafts, setPriceDrafts] = useState<Record<number, string>>({});
   const [customerForm, setCustomerForm] = useState({ name: '', phone: '' });
   const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [customerMessage, setCustomerMessage] = useState<string | null>(null);
-  const quantityInputRef = useRef<HTMLInputElement | null>(null);
   const [currentItem, setCurrentItem] = useState({
     serviceId: '',
     category: 'all',
-    itemId: '',
-    quantity: 1,
-    unitPrice: '',
-    notes: '',
   });
 
   const hasServicePrice = (serviceId: number, itemId: number) => {
@@ -159,56 +155,11 @@ export default function NewOrderPage() {
     });
   })();
 
-  const filteredItems = (() => {
-    if (!currentItem.serviceId) return [] as Item[];
-    return availableItems;
-  })();
-
-  useEffect(() => {
-    if (!currentItem.serviceId) {
-      if (currentItem.itemId) {
-        setCurrentItem((prev) => ({ ...prev, itemId: '', unitPrice: '' }));
-      }
-      return;
-    }
-
-    if (currentItem.itemId && !availableItems.some((item) => item.id === Number(currentItem.itemId))) {
-      setCurrentItem((prev) => ({ ...prev, itemId: '', unitPrice: '' }));
-    }
-  }, [currentItem.serviceId, currentItem.category, currentItem.itemId, availableItems]);
-
-  useEffect(() => {
-    if (currentItem.itemId) {
-      quantityInputRef.current?.focus();
-      quantityInputRef.current?.select();
-    }
-  }, [currentItem.itemId]);
-
-  useEffect(() => {
-    if (!currentItem.serviceId || !currentItem.itemId) {
-      return;
-    }
-
-    setCurrentItem((prev) => {
-      if (prev.unitPrice !== '') {
-        return prev;
-      }
-
-      const defaultPrice = getPrice(parseInt(prev.serviceId), parseInt(prev.itemId));
-
-      if (!isAdmin) {
-        return {
-          ...prev,
-          unitPrice: String(defaultPrice),
-        };
-      }
-
-      return {
-        ...prev,
-        unitPrice: String(defaultPrice),
-      };
-    });
-  }, [currentItem.serviceId, currentItem.itemId, isAdmin]);
+  const normalizedItemSearch = itemSearch.trim().toLowerCase();
+  const visibleItems = availableItems.filter((item) => {
+    const name = locale === 'en' ? item.nameEn : item.nameAr;
+    return name.toLowerCase().includes(normalizedItemSearch);
+  });
 
   useEffect(() => {
     Promise.all([
@@ -306,43 +257,6 @@ export default function NewOrderPage() {
     return priceEntry ? parseFloat(priceEntry.price) : 0;
   };
 
-  const addItem = () => {
-    if (!currentItem.serviceId || !currentItem.itemId) {
-      alert(t('orderItems.service') + ' and ' + t('orderItems.item') + ' are required');
-      return;
-    }
-
-    const defaultUnitPrice = getPrice(parseInt(currentItem.serviceId), parseInt(currentItem.itemId));
-    const unitPrice = isAdmin
-      ? (currentItem.unitPrice === '' ? defaultUnitPrice : Number(currentItem.unitPrice))
-      : defaultUnitPrice;
-
-    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
-      alert('Unit price must be a valid non-negative number');
-      return;
-    }
-
-    const totalPrice = unitPrice * currentItem.quantity;
-
-    const newItem: OrderItem = {
-      serviceId: parseInt(currentItem.serviceId),
-      itemId: parseInt(currentItem.itemId),
-      quantity: currentItem.quantity,
-      unitPrice,
-      totalPrice,
-      notes: currentItem.notes,
-    };
-
-    if (editingItemIndex !== null) {
-      setOrderItems((prev) => prev.map((item, index) => (index === editingItemIndex ? newItem : item)));
-      setEditingItemIndex(null);
-    } else {
-      setOrderItems([...orderItems, newItem]);
-    }
-
-    setCurrentItem({ serviceId: '', category: 'all', itemId: '', quantity: 1, unitPrice: '', notes: '' });
-  };
-
   const updateOrderItem = (index: number, updates: Partial<OrderItem>) => {
     setOrderItems((prev) => prev.map((item, itemIndex) => {
       if (itemIndex !== index) {
@@ -425,6 +339,14 @@ export default function NewOrderPage() {
       return;
     }
 
+    // Keep what the admin typed, even an empty or half-typed value, so clearing the
+    // field to type a new price doesn't turn the price into 0 along the way.
+    setPriceDrafts((prev) => ({ ...prev, [index]: rawValue }));
+
+    if (rawValue.trim() === '') {
+      return;
+    }
+
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed) || parsed < 0) {
       return;
@@ -433,27 +355,19 @@ export default function NewOrderPage() {
     updateOrderItem(index, { unitPrice: parsed });
   };
 
-  const handleEditItem = (index: number) => {
-    const item = orderItems[index];
-
-    setCurrentItem({
-      serviceId: String(item.serviceId),
-      category: 'all',
-      itemId: String(item.itemId),
-      quantity: item.quantity,
-      unitPrice: String(item.unitPrice),
-      notes: item.notes,
+  const commitOrderItemUnitPrice = (index: number) => {
+    // On blur, drop the draft so the input shows the last valid price again.
+    setPriceDrafts((prev) => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
     });
-    setEditingItemIndex(index);
-  };
-
-  const cancelEditItem = () => {
-    setEditingItemIndex(null);
-    setCurrentItem({ serviceId: '', category: 'all', itemId: '', quantity: 1, unitPrice: '', notes: '' });
   };
 
   const removeItem = (index: number) => {
     setOrderItems(orderItems.filter((_, i) => i !== index));
+    // Drafts are keyed by row index, which shifts after a removal.
+    setPriceDrafts({});
   };
 
   const calculateSubtotal = () => {
@@ -466,8 +380,12 @@ export default function NewOrderPage() {
     return Math.max(0, Math.min(discount, subtotal));
   };
 
+  const isDeliverySelected = formData.deliveryMethod === 'delivery';
+
+  // The fee and address only apply to delivery orders. Their values stay in the form
+  // when switching to pickup, but are not counted or sent.
   const calculateDeliveryFee = () => {
-    return Number(formData.deliveryFee || 0);
+    return isDeliverySelected ? Number(formData.deliveryFee || 0) : 0;
   };
 
   const calculateTotal = () => {
@@ -548,10 +466,10 @@ export default function NewOrderPage() {
         body: JSON.stringify({
           customerId: parseInt(formData.customerId),
           deliveryMethod: formData.deliveryMethod,
-          deliveryAddress: formData.deliveryAddress || null,
+          deliveryAddress: isDeliverySelected ? (formData.deliveryAddress || null) : null,
           notes: formData.notes || null,
           discount: Number(formData.discount || 0),
-          deliveryFee: Number(formData.deliveryFee || 0),
+          deliveryFee: calculateDeliveryFee(),
           workerId: formData.workerId ? Number(formData.workerId) : null,
           predictedDeliveryDate: formData.predictedDeliveryDate || null,
           paymentMethod: formData.paymentMethod,
@@ -659,8 +577,8 @@ export default function NewOrderPage() {
               <h2 className="text-3xl font-bold text-slate-900">العميل وطريقة التسليم</h2>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
-              <div className={`${formCardClass} xl:col-span-6`}> 
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2 xl:items-start">
+              <div className={formCardClass}>
                 <div className="mb-5 flex items-center justify-between gap-2 text-lg font-semibold text-slate-900">
                   <div className="flex items-center gap-2">
                     <span>🔍</span>
@@ -723,70 +641,84 @@ export default function NewOrderPage() {
                 </div>
               </div>
 
-              <div className={`${formCardClass} xl:col-span-3`}>
-                <label className={labelClass}>طريقة التسليم</label>
-                <div className="relative">
-                  <select
-                    value={formData.deliveryMethod}
-                    onChange={(e) => setFormData({ ...formData, deliveryMethod: e.target.value as 'pickup' | 'delivery' })}
-                    className={`${inputClass} appearance-none pl-10`}
-                  >
-                    <option value="delivery">توصيل</option>
-                    <option value="pickup">استلام</option>
-                  </select>
-                  <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-slate-400">⌄</span>
+              <div className={formCardClass}>
+                <div className="mb-5 flex items-center gap-2 text-lg font-semibold text-slate-900">
+                  <span>🚚</span>
+                  <span>التسليم</span>
                 </div>
-              </div>
 
-              <div className={`${formCardClass} xl:col-span-3`}>
-                <label className={labelClass}>التاريخ المتوقع للتسليم</label>
-                <div className="relative">
-                  <input
-                    type="date"
-                    value={formData.predictedDeliveryDate}
-                    onChange={(e) => setFormData({ ...formData, predictedDeliveryDate: e.target.value })}
-                    className={iconInputClass}
-                    placeholder="اختر التاريخ"
-                  />
-                  <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📅</span>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass}>التاريخ المتوقع للتسليم</label>
+                    <div className="relative">
+                      <input
+                        type="date"
+                        value={formData.predictedDeliveryDate}
+                        onChange={(e) => setFormData({ ...formData, predictedDeliveryDate: e.target.value })}
+                        className={iconInputClass}
+                        placeholder="اختر التاريخ"
+                      />
+                      <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📅</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>طريقة التسليم</label>
+                    <div className="relative">
+                      <select
+                        value={formData.deliveryMethod}
+                        onChange={(e) => setFormData({ ...formData, deliveryMethod: e.target.value as 'pickup' | 'delivery' })}
+                        className={`${inputClass} appearance-none pl-10`}
+                      >
+                        <option value="delivery">توصيل</option>
+                        <option value="pickup">استلام</option>
+                      </select>
+                      <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-slate-400">⌄</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Delivery-only fields: kept mounted so they can animate open and closed. */}
+                <div
+                  className="delivery-extra"
+                  data-open={isDeliverySelected}
+                  aria-hidden={!isDeliverySelected}
+                  inert={!isDeliverySelected}
+                >
+                  <div className="delivery-extra__inner">
+                    <div className="grid grid-cols-1 gap-4 border-t border-dashed border-slate-200 pt-4 sm:grid-cols-2">
+                      <div className="delivery-extra__field">
+                        <label className={labelClass}>رسوم التوصيل</label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={formData.deliveryFee}
+                            onChange={(e) => setFormData({ ...formData, deliveryFee: e.target.value })}
+                            className={`${inputClass} pl-16 pr-11`}
+                            placeholder="0.00"
+                          />
+                          <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">🚚</span>
+                          <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-sm font-medium text-slate-500">ج.م</span>
+                        </div>
+                      </div>
+
+                      <div className="delivery-extra__field">
+                        <label className={labelClass}>📍 عنوان التوصيل</label>
+                        <input
+                          type="text"
+                          value={formData.deliveryAddress}
+                          onChange={(e) => setFormData({ ...formData, deliveryAddress: e.target.value })}
+                          className={inputClass}
+                          placeholder="اكتب عنوان التوصيل الكامل"
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-
-            {formData.deliveryMethod === 'delivery' && (
-              <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-                <div className={formCardClass}>
-                  <label className={labelClass}>رسوم التوصيل</label>
-                  <div className="relative">
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={formData.deliveryFee}
-                      onChange={(e) => setFormData({ ...formData, deliveryFee: e.target.value })}
-                      className={`${inputClass} pl-16 pr-11`}
-                      placeholder="0.00"
-                    />
-                    <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">🚚</span>
-                    <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-sm font-medium text-slate-500">ج.م</span>
-                  </div>
-                </div>
-
-                <div className={formCardClass}>
-                  <div className="mb-2 flex items-center gap-2 text-sm font-medium text-slate-700">
-                    <span>📍</span>
-                    <label>عنوان التوصيل</label>
-                  </div>
-                  <input
-                    type="text"
-                    value={formData.deliveryAddress}
-                    onChange={(e) => setFormData({ ...formData, deliveryAddress: e.target.value })}
-                    className={inputClass}
-                    placeholder="اكتب عنوان التوصيل الكامل"
-                  />
-                </div>
-              </div>
-            )}
 
           </section>
 
@@ -806,15 +738,10 @@ export default function NewOrderPage() {
                           key={service.id}
                           type="button"
                           onClick={() => {
-                            setCurrentItem((prev) => ({
-                              ...prev,
+                            setCurrentItem({
                               serviceId: String(service.id),
                               category: 'all',
-                              itemId: '',
-                              quantity: 1,
-                              unitPrice: '',
-                              notes: '',
-                            }));
+                            });
                             setItemSearch('');
                           }}
                           className={`rounded-xl border px-4 py-3 text-sm font-medium transition ${
@@ -840,7 +767,7 @@ export default function NewOrderPage() {
                           <button
                             key={category.value}
                             type="button"
-                            onClick={() => setCurrentItem((prev) => ({ ...prev, category: category.value, itemId: '', unitPrice: '' }))}
+                            onClick={() => setCurrentItem((prev) => ({ ...prev, category: category.value }))}
                             className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                               isSelected
                                 ? 'border-blue-600 bg-blue-600 text-white'
@@ -873,17 +800,15 @@ export default function NewOrderPage() {
                 {currentItem.serviceId ? (
                   <div>
                     <h3 className="mb-3 text-sm font-semibold text-gray-700">{locale === 'ar' ? 'الأصناف' : 'Items'}</h3>
-                    {filteredItems.length === 0 ? (
+                    {visibleItems.length === 0 ? (
                       <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
-                        {locale === 'ar' ? 'لا توجد أصناف متاحة' : 'No items available'}
+                        {availableItems.length > 0 && normalizedItemSearch
+                          ? (locale === 'ar' ? `لا توجد أصناف تطابق "${itemSearch.trim()}"` : `No items match "${itemSearch.trim()}"`)
+                          : (locale === 'ar' ? 'لا توجد أصناف متاحة' : 'No items available')}
                       </p>
                     ) : (
                       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                        {filteredItems
-                          .filter((item) => {
-                            const name = locale === 'en' ? item.nameEn : item.nameAr;
-                            return name.toLowerCase().includes(itemSearch.trim().toLowerCase());
-                          })
+                        {visibleItems
                           .map((item) => {
                             const itemPrice = getPrice(Number(currentItem.serviceId), item.id);
                             return (
@@ -891,7 +816,7 @@ export default function NewOrderPage() {
                                 key={item.id}
                                 type="button"
                                 onClick={() => addSelectedItem(Number(currentItem.serviceId), item.id)}
-                                className="rounded-xl border border-slate-200 bg-white p-3 text-right shadow-sm transition hover:border-blue-300 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                                className="rounded-xl border border-slate-200 bg-white p-3 text-start shadow-sm transition hover:border-blue-300 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-200"
                               >
                                 <div className="text-sm font-semibold text-slate-800">
                                   {locale === 'en' ? item.nameEn : item.nameAr}
@@ -967,8 +892,9 @@ export default function NewOrderPage() {
                                 type="number"
                                 min="0"
                                 step="0.01"
-                                value={item.unitPrice}
+                                value={priceDrafts[index] ?? item.unitPrice}
                                 onChange={(event) => updateOrderItemUnitPrice(index, event.target.value)}
+                                onBlur={() => commitOrderItemUnitPrice(index)}
                                 className="w-[92px] rounded border border-slate-200 bg-white px-2 py-1 text-right text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                                 aria-label={`Unit price for ${getItemName(item.itemId)}`}
                               />

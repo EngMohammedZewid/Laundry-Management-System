@@ -40,6 +40,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { label: t('nav.dashboard'), href: '/dashboard', icon: '📊' },
     { label: t('nav.customers'), href: '/dashboard/customers', icon: '👥' },
     { label: t('nav.orders'), href: '/dashboard/orders', icon: '📦' },
+    { label: t('nav.deliveries'), href: '/dashboard/deliveries', icon: '🤝', roles: ['admin', 'manager', 'cashier'] },
     { label: t('nav.services'), href: '/dashboard/services', icon: '🧺', roles: ['admin', 'manager'] },
     { label: t('nav.items'), href: '/dashboard/items', icon: '👔', roles: ['admin', 'manager'] },
     { label: t('nav.pricing'), href: '/dashboard/pricing', icon: '💰', roles: ['admin', 'manager'] },

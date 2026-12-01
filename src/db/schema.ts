@@ -92,6 +92,8 @@ export const orders = pgTable('orders', {
   completedAt: timestamp('completed_at'),
   deliveredAt: timestamp('delivered_at'),
   deliveredById: integer('delivered_by_id').references(() => users.id),
+  receivedByName: varchar('received_by_name', { length: 150 }),
+  deliveryNotes: text('delivery_notes'),
 });
 
 // Order items (line items)

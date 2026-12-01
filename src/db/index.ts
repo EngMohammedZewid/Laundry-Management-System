@@ -51,6 +51,8 @@ export async function ensureOrderColumns() {
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS down_payment_amount numeric(10,2) DEFAULT 0.00;`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS remaining_balance numeric(10,2) DEFAULT 0.00;`);
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_by_id integer REFERENCES users(id);`);
+    await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS received_by_name varchar(150);`);
+    await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_notes text;`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS stage varchar(100) DEFAULT 'general';`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS status varchar(50) DEFAULT 'assigned';`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS completed_at timestamp;`);
