@@ -380,8 +380,12 @@ export default function NewOrderPage() {
     return Math.max(0, Math.min(discount, subtotal));
   };
 
+  const isDeliverySelected = formData.deliveryMethod === 'delivery';
+
+  // The fee and address only apply to delivery orders. Their values stay in the form
+  // when switching to pickup, but are not counted or sent.
   const calculateDeliveryFee = () => {
-    return Number(formData.deliveryFee || 0);
+    return isDeliverySelected ? Number(formData.deliveryFee || 0) : 0;
   };
 
   const calculateTotal = () => {
@@ -462,10 +466,10 @@ export default function NewOrderPage() {
         body: JSON.stringify({
           customerId: parseInt(formData.customerId),
           deliveryMethod: formData.deliveryMethod,
-          deliveryAddress: formData.deliveryAddress || null,
+          deliveryAddress: isDeliverySelected ? (formData.deliveryAddress || null) : null,
           notes: formData.notes || null,
           discount: Number(formData.discount || 0),
-          deliveryFee: Number(formData.deliveryFee || 0),
+          deliveryFee: calculateDeliveryFee(),
           workerId: formData.workerId ? Number(formData.workerId) : null,
           predictedDeliveryDate: formData.predictedDeliveryDate || null,
           paymentMethod: formData.paymentMethod,
@@ -573,8 +577,8 @@ export default function NewOrderPage() {
               <h2 className="text-3xl font-bold text-slate-900">العميل وطريقة التسليم</h2>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
-              <div className={`${formCardClass} xl:col-span-6`}> 
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2 xl:items-start">
+              <div className={formCardClass}>
                 <div className="mb-5 flex items-center justify-between gap-2 text-lg font-semibold text-slate-900">
                   <div className="flex items-center gap-2">
                     <span>🔍</span>
@@ -637,70 +641,84 @@ export default function NewOrderPage() {
                 </div>
               </div>
 
-              <div className={`${formCardClass} xl:col-span-3`}>
-                <label className={labelClass}>طريقة التسليم</label>
-                <div className="relative">
-                  <select
-                    value={formData.deliveryMethod}
-                    onChange={(e) => setFormData({ ...formData, deliveryMethod: e.target.value as 'pickup' | 'delivery' })}
-                    className={`${inputClass} appearance-none pl-10`}
-                  >
-                    <option value="delivery">توصيل</option>
-                    <option value="pickup">استلام</option>
-                  </select>
-                  <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-slate-400">⌄</span>
+              <div className={formCardClass}>
+                <div className="mb-5 flex items-center gap-2 text-lg font-semibold text-slate-900">
+                  <span>🚚</span>
+                  <span>التسليم</span>
                 </div>
-              </div>
 
-              <div className={`${formCardClass} xl:col-span-3`}>
-                <label className={labelClass}>التاريخ المتوقع للتسليم</label>
-                <div className="relative">
-                  <input
-                    type="date"
-                    value={formData.predictedDeliveryDate}
-                    onChange={(e) => setFormData({ ...formData, predictedDeliveryDate: e.target.value })}
-                    className={iconInputClass}
-                    placeholder="اختر التاريخ"
-                  />
-                  <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📅</span>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass}>التاريخ المتوقع للتسليم</label>
+                    <div className="relative">
+                      <input
+                        type="date"
+                        value={formData.predictedDeliveryDate}
+                        onChange={(e) => setFormData({ ...formData, predictedDeliveryDate: e.target.value })}
+                        className={iconInputClass}
+                        placeholder="اختر التاريخ"
+                      />
+                      <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📅</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>طريقة التسليم</label>
+                    <div className="relative">
+                      <select
+                        value={formData.deliveryMethod}
+                        onChange={(e) => setFormData({ ...formData, deliveryMethod: e.target.value as 'pickup' | 'delivery' })}
+                        className={`${inputClass} appearance-none pl-10`}
+                      >
+                        <option value="delivery">توصيل</option>
+                        <option value="pickup">استلام</option>
+                      </select>
+                      <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-slate-400">⌄</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Delivery-only fields: kept mounted so they can animate open and closed. */}
+                <div
+                  className="delivery-extra"
+                  data-open={isDeliverySelected}
+                  aria-hidden={!isDeliverySelected}
+                  inert={!isDeliverySelected}
+                >
+                  <div className="delivery-extra__inner">
+                    <div className="grid grid-cols-1 gap-4 border-t border-dashed border-slate-200 pt-4 sm:grid-cols-2">
+                      <div className="delivery-extra__field">
+                        <label className={labelClass}>رسوم التوصيل</label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={formData.deliveryFee}
+                            onChange={(e) => setFormData({ ...formData, deliveryFee: e.target.value })}
+                            className={`${inputClass} pl-16 pr-11`}
+                            placeholder="0.00"
+                          />
+                          <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">🚚</span>
+                          <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-sm font-medium text-slate-500">ج.م</span>
+                        </div>
+                      </div>
+
+                      <div className="delivery-extra__field">
+                        <label className={labelClass}>📍 عنوان التوصيل</label>
+                        <input
+                          type="text"
+                          value={formData.deliveryAddress}
+                          onChange={(e) => setFormData({ ...formData, deliveryAddress: e.target.value })}
+                          className={inputClass}
+                          placeholder="اكتب عنوان التوصيل الكامل"
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-
-            {formData.deliveryMethod === 'delivery' && (
-              <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-                <div className={formCardClass}>
-                  <label className={labelClass}>رسوم التوصيل</label>
-                  <div className="relative">
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={formData.deliveryFee}
-                      onChange={(e) => setFormData({ ...formData, deliveryFee: e.target.value })}
-                      className={`${inputClass} pl-16 pr-11`}
-                      placeholder="0.00"
-                    />
-                    <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">🚚</span>
-                    <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-sm font-medium text-slate-500">ج.م</span>
-                  </div>
-                </div>
-
-                <div className={formCardClass}>
-                  <div className="mb-2 flex items-center gap-2 text-sm font-medium text-slate-700">
-                    <span>📍</span>
-                    <label>عنوان التوصيل</label>
-                  </div>
-                  <input
-                    type="text"
-                    value={formData.deliveryAddress}
-                    onChange={(e) => setFormData({ ...formData, deliveryAddress: e.target.value })}
-                    className={inputClass}
-                    placeholder="اكتب عنوان التوصيل الكامل"
-                  />
-                </div>
-              </div>
-            )}
 
           </section>
 
