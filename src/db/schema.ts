@@ -1,4 +1,4 @@
-import { pgTable, serial, varchar, text, timestamp, boolean, integer, decimal, pgEnum, json, date, uniqueIndex, index, AnyPgColumn } from 'drizzle-orm/pg-core';
+import { pgTable, serial, varchar, text, timestamp, boolean, integer, decimal, pgEnum, json, jsonb, date, uniqueIndex, index, AnyPgColumn } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 
 // Enums
@@ -177,6 +177,10 @@ export const posSessions = pgTable('pos_sessions', {
   openedAt: timestamp('opened_at').notNull().defaultNow(),
   closedAt: timestamp('closed_at'),
   notes: text('notes'),
+  // Notes and coins counted at closing, e.g. {"200": 3, "50": 2}.
+  cashCount: jsonb('cash_count').$type<Record<string, number>>(),
+  // Why the counted cash differs from the expected cash, required above the threshold.
+  varianceReason: text('variance_reason'),
 }, (table) => ({
   singleOpenSession: uniqueIndex('pos_sessions_single_open_idx').on(table.isOpen).where(sql`${table.isOpen} = true`),
   openedAtIdx: index('pos_sessions_opened_at_idx').on(table.openedAt),

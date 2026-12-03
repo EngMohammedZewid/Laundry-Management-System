@@ -4,8 +4,10 @@ import { db, ensureFinancialTables } from '@/db';
 import { activityLogs, operatingExpenses, posTransactions } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
 import { isManagementRole, resolveFinancialDateRange } from '@/lib/financial';
-import { normalizeMoneyInput } from '@/lib/money';
+import { compareNormalizedAmounts, normalizeMoneyInput } from '@/lib/money';
 import { computeExpectedBalance, lockActiveSession, updateExpectedBalanceSnapshot } from '@/lib/pos';
+import { POS_ERROR_MESSAGES } from '@/lib/pos-close';
+import { detectRequestLocale } from '@/lib/request-locale';
 
 const ALLOWED_EXPENSE_METHODS = new Set(['cash', 'transfer', 'instapay', 'bank_transfer', 'wallet']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -103,6 +105,12 @@ export async function POST(request: NextRequest) {
           throw new Error('ACTIVE_SESSION_REQUIRED');
         }
 
+        // Same rule as a manual cash-out: you can't take out more cash than the drawer holds.
+        const drawer = await computeExpectedBalance(tx, activeSession.id, activeSession.opening_balance);
+        if (compareNormalizedAmounts(amount.normalized, drawer.expected) > 0) {
+          throw new Error('EXCEEDS_DRAWER');
+        }
+
         const [cashOut] = await tx.insert(posTransactions).values({
           sessionId: activeSession.id,
           transactionType: 'cash_out',
@@ -157,8 +165,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
+    const locale = detectRequestLocale(request);
     if (error instanceof Error && error.message === 'ACTIVE_SESSION_REQUIRED') {
-      return NextResponse.json({ error: 'An active POS session is required for cash expenses.' }, { status: 409 });
+      return NextResponse.json({ error: POS_ERROR_MESSAGES.NO_ACTIVE_SESSION[locale], code: 'NO_ACTIVE_SESSION' }, { status: 409 });
+    }
+    if (error instanceof Error && error.message === 'EXCEEDS_DRAWER') {
+      return NextResponse.json({ error: POS_ERROR_MESSAGES.EXCEEDS_DRAWER[locale], code: 'EXCEEDS_DRAWER' }, { status: 400 });
     }
 
     const dbError = error as { code?: string };

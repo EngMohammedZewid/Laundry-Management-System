@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
 import { desc, eq } from 'drizzle-orm';
-import { db } from '@/db';
+import { db, ensurePosColumns } from '@/db';
 import { posSessions, users } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
 import { canUsePos } from '@/lib/pos';
+import { canSeeExpectedCash } from '@/lib/pos-close';
 
 export async function GET() {
   try {
+    await ensurePosColumns();
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -33,6 +35,8 @@ export async function GET() {
     return NextResponse.json(
       sessions.map((row) => ({
         ...row.session,
+        // Blind count: a cashier doesn't see the expected cash of a drawer that's still open.
+        expectedBalance: row.session.isOpen && !canSeeExpectedCash(user) ? null : row.session.expectedBalance,
         openedBy: row.openedBy
           ? { id: row.openedBy.id, fullName: row.openedBy.fullName, username: row.openedBy.username }
           : null,

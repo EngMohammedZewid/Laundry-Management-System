@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { desc, eq } from 'drizzle-orm';
-import { db } from '@/db';
+import { db, ensurePosColumns } from '@/db';
 import { posSessions, posTransactions, users } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
 import { canUsePos, computeExpectedBalance } from '@/lib/pos';
+import { canSeeExpectedCash } from '@/lib/pos-close';
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    await ensurePosColumns();
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -58,8 +60,11 @@ export async function GET(
       return computeExpectedBalance(tx, sessionRow.session.id, sessionRow.session.openingBalance);
     });
 
+    // Keep the closing count blind: no expected cash for cashiers while the drawer is open.
+    const hideExpected = sessionRow.session.isOpen && !canSeeExpectedCash(user);
+
     return NextResponse.json({
-      session: sessionRow.session,
+      session: hideExpected ? { ...sessionRow.session, expectedBalance: null } : sessionRow.session,
       openedBy: sessionRow.openedBy ? {
         id: sessionRow.openedBy.id,
         fullName: sessionRow.openedBy.fullName,
@@ -73,7 +78,7 @@ export async function GET(
           username: row.createdBy.username,
         } : null,
       })),
-      summary,
+      summary: hideExpected ? { ...summary, expected: null } : summary,
     });
   } catch (error) {
     console.error('Get POS session details error:', error);

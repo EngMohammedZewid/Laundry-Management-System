@@ -83,5 +83,23 @@ export async function ensureFinancialTables() {
   }
 }
 
+// ALTER TABLE takes a table lock even when the column exists, so run it once per server
+// process and let every POS route await the same promise.
+let posColumnsReady: Promise<void> | null = null;
+
+export function ensurePosColumns(): Promise<void> {
+  posColumnsReady ??= (async () => {
+    try {
+      await pool.query(`ALTER TABLE pos_sessions ADD COLUMN IF NOT EXISTS cash_count jsonb;`);
+      await pool.query(`ALTER TABLE pos_sessions ADD COLUMN IF NOT EXISTS variance_reason text;`);
+    } catch (error) {
+      console.error('Failed to ensure POS columns:', error);
+      posColumnsReady = null;
+    }
+  })();
+  return posColumnsReady;
+}
+
 void ensureOrderColumns();
 void ensureFinancialTables();
+void ensurePosColumns();

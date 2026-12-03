@@ -63,6 +63,8 @@ export default function NewOrderPage() {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [pricing, setPricing] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  // Whether the cash drawer is open; null until known (or when this user has no POS access).
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isReceiptPreviewOpen, setIsReceiptPreviewOpen] = useState(false);
   const [isReceiptPreviewLoading, setIsReceiptPreviewLoading] = useState(false);
@@ -189,6 +191,21 @@ export default function NewOrderPage() {
       console.error('Failed to load data:', err);
       setIsLoading(false);
     });
+
+  }, []);
+
+  // Cash taken now needs an open drawer: check up front instead of failing on submit, and
+  // again when the window regains focus (e.g. after opening the drawer in another tab).
+  useEffect(() => {
+    const checkDrawer = () => {
+      fetch('/api/pos/sessions')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => setIsDrawerOpen(data ? !!data.session : null))
+        .catch(() => setIsDrawerOpen(null));
+    };
+    checkDrawer();
+    window.addEventListener('focus', checkDrawer);
+    return () => window.removeEventListener('focus', checkDrawer);
   }, []);
 
   const selectCustomerFromSearch = (customer: Customer) => {
@@ -1207,6 +1224,22 @@ export default function NewOrderPage() {
               </div>
             </div>
           </div>
+
+          {isDrawerOpen === false && (
+            (formData.paymentMethod === 'cash' && formData.paymentSubType !== 'pay_on_delivery') ||
+            (formData.paymentMethod === 'partial' && Number(formData.downPaymentAmount || 0) > 0)
+          ) && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <span>
+                {locale === 'ar'
+                  ? 'الخزنة مقفولة، فالدفع النقدي دلوقتي مش هيتسجل والطلب هيترفض. افتح الخزنة الأول أو اختار "الدفع عند الاستلام".'
+                  : 'The cash drawer is closed, so a cash payment now will be rejected. Open the drawer first or choose pay on delivery.'}
+              </span>
+              <a href="/dashboard/pos" target="_blank" rel="noreferrer" className="rounded-lg bg-white px-3 py-1.5 font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100">
+                {locale === 'ar' ? 'افتح الخزنة ↗' : 'Open the drawer ↗'}
+              </a>
+            </div>
+          )}
 
           {/* Submit */}
           <div className="flex gap-4">
