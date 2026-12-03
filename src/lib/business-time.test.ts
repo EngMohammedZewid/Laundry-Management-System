@@ -48,6 +48,6 @@ describe('business time (Africa/Cairo)', () => {
 describe('timestamptz migration', () => {
   it('keeps the runtime copy identical to the migration file', () => {
     const file = readFileSync(path.resolve(import.meta.dirname, '../../migrations/0006_timestamptz_everywhere.sql'), 'utf8');
-    expect(file).toBe(TIMESTAMPTZ_MIGRATION_SQL);
+    expect(file.replace(/\r\n/g, '\n')).toBe(TIMESTAMPTZ_MIGRATION_SQL);
   });
 });
