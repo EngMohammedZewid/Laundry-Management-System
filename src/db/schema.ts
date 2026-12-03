@@ -19,8 +19,8 @@ export const users = pgTable('users', {
   fullName: varchar('full_name', { length: 255 }).notNull(),
   role: userRoleEnum('role').notNull().default('cashier'),
   isActive: boolean('is_active').notNull().default(true),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Customers table
@@ -30,8 +30,8 @@ export const customers = pgTable('customers', {
   phone: varchar('phone', { length: 50 }),
   address: text('address'),
   notes: text('notes'),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Services table (washing, dry cleaning, ironing, etc.)
@@ -42,8 +42,8 @@ export const services = pgTable('services', {
   descriptionEn: text('description_en'),
   descriptionAr: text('description_ar'),
   isActive: boolean('is_active').notNull().default(true),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Items/Categories table (shirt, pants, dress, etc.)
@@ -54,8 +54,8 @@ export const items = pgTable('items', {
   categoryEn: varchar('category_en', { length: 100 }),
   categoryAr: varchar('category_ar', { length: 100 }),
   isActive: boolean('is_active').notNull().default(true),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Pricing matrix: service x item = price
@@ -64,8 +64,8 @@ export const servicePricing = pgTable('service_pricing', {
   serviceId: integer('service_id').notNull().references(() => services.id),
   itemId: integer('item_id').notNull().references(() => items.id),
   price: decimal('price', { precision: 10, scale: 2 }).notNull().default('0.00'),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Orders table
@@ -88,9 +88,9 @@ export const orders = pgTable('orders', {
   remainingBalance: decimal('remaining_balance', { precision: 10, scale: 2 }).default('0.00'),
   createdById: integer('created_by_id').notNull().references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
-  completedAt: timestamp('completed_at'),
-  deliveredAt: timestamp('delivered_at'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   deliveredById: integer('delivered_by_id').references(() => users.id),
   receivedByName: varchar('received_by_name', { length: 150 }),
   deliveryNotes: text('delivery_notes'),
@@ -106,7 +106,7 @@ export const orderItems = pgTable('order_items', {
   unitPrice: decimal('unit_price', { precision: 10, scale: 2 }).notNull(),
   totalPrice: decimal('total_price', { precision: 10, scale: 2 }).notNull(),
   notes: text('notes'),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Workers table
@@ -119,8 +119,8 @@ export const workers = pgTable('workers', {
   monthlyWage: decimal('monthly_wage', { precision: 10, scale: 2 }),
   notes: text('notes'),
   isActive: boolean('is_active').notNull().default(true),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Worker assignment to orders
@@ -130,8 +130,8 @@ export const orderWorkers = pgTable('order_workers', {
   workerId: integer('worker_id').notNull().references(() => workers.id),
   stage: varchar('stage', { length: 100 }).notNull().default('general'),
   status: orderWorkerStatusEnum('status').notNull().default('assigned'),
-  assignedAt: timestamp('assigned_at').notNull().defaultNow(),
-  completedAt: timestamp('completed_at'),
+  assignedAt: timestamp('assigned_at', { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
   assignedById: integer('assigned_by_id').notNull().references(() => users.id),
 }, (table) => ({
   activeAssignmentUnique: uniqueIndex('order_workers_active_assignment_unique_idx')
@@ -143,13 +143,13 @@ export const orderWorkers = pgTable('order_workers', {
 export const workerAttendance = pgTable('worker_attendance', {
   id: serial('id').primaryKey(),
   workerId: integer('worker_id').notNull().references(() => workers.id),
-  date: timestamp('date').notNull(),
-  checkIn: timestamp('check_in'),
-  checkOut: timestamp('check_out'),
+  date: timestamp('date', { withTimezone: true }).notNull(),
+  checkIn: timestamp('check_in', { withTimezone: true }),
+  checkOut: timestamp('check_out', { withTimezone: true }),
   hoursWorked: decimal('hours_worked', { precision: 5, scale: 2 }),
   notes: text('notes'),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Worker financial transactions (wages, advances, deductions)
@@ -159,9 +159,9 @@ export const workerTransactions = pgTable('worker_transactions', {
   transactionType: workerTransactionTypeEnum('transaction_type').notNull(),
   amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
   description: text('description'),
-  transactionDate: timestamp('transaction_date').notNull().defaultNow(),
+  transactionDate: timestamp('transaction_date', { withTimezone: true }).notNull().defaultNow(),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // POS sessions (cash register open/close)
@@ -174,8 +174,8 @@ export const posSessions = pgTable('pos_sessions', {
   expectedBalance: decimal('expected_balance', { precision: 10, scale: 2 }),
   variance: decimal('variance', { precision: 10, scale: 2 }),
   isOpen: boolean('is_open').notNull().default(true),
-  openedAt: timestamp('opened_at').notNull().defaultNow(),
-  closedAt: timestamp('closed_at'),
+  openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
   notes: text('notes'),
 }, (table) => ({
   singleOpenSession: uniqueIndex('pos_sessions_single_open_idx').on(table.isOpen).where(sql`${table.isOpen} = true`),
@@ -194,7 +194,7 @@ export const posTransactions = pgTable('pos_transactions', {
   orderId: integer('order_id').references(() => orders.id),
   invoiceId: integer('invoice_id'),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   idempotencyUnique: uniqueIndex('pos_transactions_idempotency_key_idx').on(table.idempotencyKey),
   sessionCreatedAtIdx: index('pos_transactions_session_created_at_idx').on(table.sessionId, table.createdAt),
@@ -212,11 +212,11 @@ export const invoices = pgTable('invoices', {
   paidAmount: decimal('paid_amount', { precision: 10, scale: 2 }).notNull().default('0.00'),
   balanceDue: decimal('balance_due', { precision: 10, scale: 2 }).notNull(),
   paymentStatus: paymentStatusEnum('payment_status').notNull().default('unpaid'),
-  issuedAt: timestamp('issued_at').notNull().defaultNow(),
-  dueDate: timestamp('due_date'),
+  issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+  dueDate: timestamp('due_date', { withTimezone: true }),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Invoice line items
@@ -229,7 +229,7 @@ export const invoiceItems = pgTable('invoice_items', {
   unitPrice: decimal('unit_price', { precision: 10, scale: 2 }).notNull(),
   totalPrice: decimal('total_price', { precision: 10, scale: 2 }).notNull(),
   orderItemId: integer('order_item_id').references(() => orderItems.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Invoice payments
@@ -238,14 +238,14 @@ export const invoicePayments = pgTable('invoice_payments', {
   invoiceId: integer('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
   amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
   paymentMethod: paymentMethodEnum('payment_method').notNull().default('cash'),
-  paymentDate: timestamp('payment_date').notNull().defaultNow(),
+  paymentDate: timestamp('payment_date', { withTimezone: true }).notNull().defaultNow(),
   isRefund: boolean('is_refund').notNull().default(false),
   refundedPaymentId: integer('refunded_payment_id').references((): AnyPgColumn => invoicePayments.id),
   idempotencyKey: varchar('idempotency_key', { length: 100 }),
   notes: text('notes'),
   posTransactionId: integer('pos_transaction_id').references(() => posTransactions.id),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   refundedPaymentRef: index('invoice_payments_refunded_payment_idx').on(table.refundedPaymentId),
   invoiceCreatedAtIdx: index('invoice_payments_invoice_created_at_idx').on(table.invoiceId, table.createdAt),
@@ -258,10 +258,10 @@ export const operatingExpenses = pgTable('operating_expenses', {
   amount: decimal('amount', { precision: 10, scale: 2 }).notNull(),
   paymentMethod: varchar('payment_method', { length: 50 }).notNull(),
   description: text('description').notNull(),
-  expenseDate: timestamp('expense_date').notNull().defaultNow(),
+  expenseDate: timestamp('expense_date', { withTimezone: true }).notNull().defaultNow(),
   posTransactionId: integer('pos_transaction_id').references(() => posTransactions.id),
   createdById: integer('created_by_id').notNull().references(() => users.id),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   expenseDateIdx: index('operating_expenses_expense_date_idx').on(table.expenseDate),
   paymentMethodIdx: index('operating_expenses_payment_method_idx').on(table.paymentMethod),
@@ -278,7 +278,7 @@ export const activityLogs = pgTable('activity_logs', {
   details: json('details'),
   ipAddress: varchar('ip_address', { length: 50 }),
   userAgent: text('user_agent'),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Relations

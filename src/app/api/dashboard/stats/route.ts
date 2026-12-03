@@ -3,6 +3,7 @@ import { and, asc, eq, gte, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { customers, invoicePayments, orders, workers } from '@/db/schema';
 import { getAuthUser, isAdmin } from '@/lib/auth';
+import { addDaysToDateKey, businessDateKey, businessDayBounds } from '@/lib/business-time';
 
 export async function GET() {
   try {
@@ -16,25 +17,11 @@ export async function GET() {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    const tomorrowStart = new Date(todayStart);
-    tomorrowStart.setDate(tomorrowStart.getDate() + 1);
-
-    const dayAfterTomorrowStart = new Date(todayStart);
-    dayAfterTomorrowStart.setDate(dayAfterTomorrowStart.getDate() + 2);
-
-    const formatDateKey = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, '0');
-      const day = String(date.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    };
-
-    const todayKey = formatDateKey(todayStart);
-    const tomorrowKey = formatDateKey(tomorrowStart);
-    const dayAfterTomorrowKey = formatDateKey(dayAfterTomorrowStart);
+    // Day boundaries follow the shop's Cairo calendar, not the server's time zone.
+    const todayKey = businessDateKey();
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    const dayAfterTomorrowKey = addDaysToDateKey(todayKey, 2);
+    const { start: todayStart, end: tomorrowStart } = businessDayBounds(todayKey);
 
     const [totalOrdersRow] = await db
       .select({
