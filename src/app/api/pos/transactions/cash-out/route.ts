@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
-import { db } from '@/db';
+import { db, ensurePosColumns } from '@/db';
 import { activityLogs, posSessions, posTransactions } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
 import { compareNormalizedAmounts, isPositiveAmount, normalizeMoneyInput } from '@/lib/money';
@@ -10,6 +10,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 export async function POST(request: NextRequest) {
   try {
+    await ensurePosColumns();
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

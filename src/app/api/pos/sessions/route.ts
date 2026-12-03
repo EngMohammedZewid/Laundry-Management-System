@@ -1,22 +1,39 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db';
+import { db, ensurePosColumns } from '@/db';
 import { activityLogs, posSessions, posTransactions, users } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
 import { isNonNegativeAmount, normalizeMoneyInput } from '@/lib/money';
 import { canUsePos } from '@/lib/pos';
-import { generateSessionNumber } from '@/lib/utils';
-import { desc, eq } from 'drizzle-orm';
+import { PosError, businessDate, canCloseSession, canSeeExpectedCash } from '@/lib/pos-close';
+import { buildSessionReport } from '@/lib/pos-report';
+import { BUSINESS_TIMEZONE } from '@/lib/financial';
+import { detectRequestLocale } from '@/lib/request-locale';
+import { desc, eq, like, sql } from 'drizzle-orm';
 
-export async function GET() {
+function posErrorResponse(error: unknown, locale: 'ar' | 'en') {
+  if (error instanceof PosError) {
+    return NextResponse.json({ error: error.messageFor(locale), code: error.code }, { status: error.status });
+  }
+  return null;
+}
+
+/**
+ * The open drawer session with its transactions and running report. Cashiers get the
+ * report without the expected cash, so their closing count stays blind. With no open
+ * session, returns the last counted closing balance to prefill the next opening.
+ */
+export async function GET(request: NextRequest) {
   try {
+    await ensurePosColumns();
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
-
     if (!canUsePos(user)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const showExpected = canSeeExpectedCash(user);
 
     const [activeSession] = await db
       .select()
@@ -26,7 +43,19 @@ export async function GET() {
       .limit(1);
 
     if (!activeSession) {
-      return NextResponse.json({ session: null, transactions: [] });
+      const [lastClosed] = await db
+        .select({ closingBalance: posSessions.closingBalance })
+        .from(posSessions)
+        .where(eq(posSessions.isOpen, false))
+        .orderBy(desc(posSessions.closedAt))
+        .limit(1);
+
+      return NextResponse.json({
+        session: null,
+        transactions: [],
+        report: null,
+        lastClosingBalance: lastClosed?.closingBalance ?? null,
+      });
     }
 
     const [openedBy] = await db
@@ -45,15 +74,30 @@ export async function GET() {
       .where(eq(posTransactions.sessionId, activeSession.id))
       .orderBy(desc(posTransactions.createdAt));
 
+    const report = await buildSessionReport(db, activeSession, { includeExpected: showExpected });
+
+    // Business days are Cairo calendar days, whatever timezone the database session uses.
+    const staleResult = await db.execute(sql`
+      SELECT ((opened_at AT TIME ZONE ${BUSINESS_TIMEZONE}::text)::date
+              < (now() AT TIME ZONE ${BUSINESS_TIMEZONE}::text)::date) AS stale
+      FROM pos_sessions WHERE id = ${activeSession.id}
+    `);
+    const isStale = Boolean((staleResult.rows[0] as { stale?: boolean } | undefined)?.stale);
+
     return NextResponse.json({
       session: {
         ...activeSession,
+        expectedBalance: showExpected ? activeSession.expectedBalance : null,
         openedBy: openedBy || null,
+        isStale,
+        canClose: canCloseSession(user, activeSession.userId),
       },
       transactions: transactions.map((row) => ({
         ...row.transaction,
         createdBy: row.createdBy ? { id: row.createdBy.id, fullName: row.createdBy.fullName, username: row.createdBy.username } : null,
       })),
+      report,
+      canSeeExpected: showExpected,
     });
   } catch (error) {
     console.error('Get POS session error:', error);
@@ -62,21 +106,23 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const locale = detectRequestLocale(request);
+
   try {
+    await ensurePosColumns();
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
-
     if (!canUsePos(user)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new PosError('FORBIDDEN', 403);
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const openingBalance = normalizeMoneyInput(body?.openingBalance);
 
     if (!openingBalance || !isNonNegativeAmount(openingBalance)) {
-      return NextResponse.json({ error: 'Opening balance must be a non-negative number' }, { status: 400 });
+      throw new PosError('INVALID_OPENING_BALANCE', 400);
     }
 
     const result = await db.transaction(async (tx) => {
@@ -87,11 +133,19 @@ export async function POST(request: NextRequest) {
         .limit(1);
 
       if (existingSession) {
-        throw new Error('ACTIVE_SESSION_EXISTS');
+        throw new PosError('ACTIVE_SESSION_EXISTS', 409);
       }
 
+      // Sequential per business day: POS-261203-01, POS-261203-02, ...
+      const prefix = `POS-${businessDate(new Date()).slice(2).replace(/-/g, '')}-`;
+      const [{ value: openedToday }] = await tx
+        .select({ value: sql<number>`count(*)::int` })
+        .from(posSessions)
+        .where(like(posSessions.sessionNumber, `${prefix}%`));
+      const sessionNumber = `${prefix}${String(openedToday + 1).padStart(2, '0')}`;
+
       const [session] = await tx.insert(posSessions).values({
-        sessionNumber: generateSessionNumber(),
+        sessionNumber,
         userId: user.id,
         openingBalance: openingBalance.normalized,
         closingBalance: null,
@@ -124,13 +178,13 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(result);
   } catch (error) {
-    if (error instanceof Error && error.message === 'ACTIVE_SESSION_EXISTS') {
-      return NextResponse.json({ error: 'An active POS session already exists' }, { status: 409 });
-    }
+    const known = posErrorResponse(error, locale);
+    if (known) return known;
 
-    const dbError = error as { code?: string };
-    if (dbError?.code === '23505') {
-      return NextResponse.json({ error: 'An active POS session already exists' }, { status: 409 });
+    // The unique index on the open session catches a second drawer opened at the same moment.
+    const dbError = error as { code?: string; cause?: { code?: string } };
+    if (dbError?.code === '23505' || dbError?.cause?.code === '23505') {
+      return posErrorResponse(new PosError('ACTIVE_SESSION_EXISTS', 409), locale)!;
     }
 
     console.error('Create POS session error:', error);
