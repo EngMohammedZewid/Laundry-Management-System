@@ -4,8 +4,9 @@ import DashboardLayout from '@/components/DashboardLayout';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { CUSTOMER_ERROR_MESSAGES, normalizeEgyptianMobile, toAsciiDigits, validateCustomerInput } from '@/lib/customer-validation';
 
 interface Customer {
   id: number;
@@ -91,6 +92,15 @@ export default function NewOrderPage() {
   const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [customerMessage, setCustomerMessage] = useState<string | null>(null);
+  // Customers offered for the user to pick when the search isn't one exact number.
+  const [customerMatches, setCustomerMatches] = useState<Customer[]>([]);
+  // A full, valid number that no customer has: offered as "add as new customer".
+  const [unknownPhone, setUnknownPhone] = useState<string | null>(null);
+  const [quickAddError, setQuickAddError] = useState<{ message: string; existing?: Customer } | null>(null);
+  // Customer id the search picked automatically, so a later search can undo only its own pick.
+  const searchSelectedIdRef = useRef<string | null>(null);
+  // Set right after quick add, so the search for the new number doesn't overwrite the "created" message.
+  const skipLookupRef = useRef<string | null>(null);
   const [currentItem, setCurrentItem] = useState({
     serviceId: '',
     category: 'all',
@@ -181,29 +191,102 @@ export default function NewOrderPage() {
     });
   }, []);
 
+  const selectCustomerFromSearch = (customer: Customer) => {
+    setCustomers((prev) => (prev.some((entry) => entry.id === customer.id) ? prev : [customer, ...prev]));
+    setFormData((prev) => ({ ...prev, customerId: String(customer.id) }));
+    searchSelectedIdRef.current = String(customer.id);
+    setCustomerMatches([]);
+    setUnknownPhone(null);
+    setCustomerMessage(locale === 'ar' ? `تم اختيار العميل: ${customer.name}` : `Selected ${customer.name}`);
+  };
+
+  // Undo a selection the search made earlier, never one the user picked from the list.
+  const clearSearchSelection = () => {
+    if (searchSelectedIdRef.current) {
+      const pickedBySearch = searchSelectedIdRef.current;
+      setFormData((prev) => (prev.customerId === pickedBySearch ? { ...prev, customerId: '' } : prev));
+      searchSelectedIdRef.current = null;
+    }
+  };
+
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (!customerSearch.trim()) {
-        setCustomerMessage(null);
-        return;
-      }
+    const query = customerSearch.trim();
+    // An emptied search box is reset in its onChange handler.
+    if (!query) {
+      return;
+    }
+    if (skipLookupRef.current === query) {
+      skipLookupRef.current = null;
+      return;
+    }
 
-      fetch(`/api/customers?search=${encodeURIComponent(customerSearch)}`)
-        .then(r => r.json())
-        .then((data) => {
-          if (Array.isArray(data) && data.length > 0) {
-            const matchedCustomer = data[0];
-            setFormData((prev) => ({ ...prev, customerId: String(matchedCustomer.id) }));
-            setCustomerMessage(locale === 'ar' ? `تم العثور على العميل: ${matchedCustomer.name}` : `Matched ${matchedCustomer.name}`);
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const exactPhone = normalizeEgyptianMobile(query);
+
+        // A complete number: select only an exact match, never a partial one.
+        if (exactPhone) {
+          const response = await fetch(`/api/customers?phone=${encodeURIComponent(exactPhone)}`);
+          if (!response.ok) throw new Error('lookup failed');
+          const found: Customer[] = await response.json();
+          if (cancelled) return;
+
+          if (found.length === 1) {
+            selectCustomerFromSearch(found[0]);
+          } else if (found.length > 1) {
+            clearSearchSelection();
+            setUnknownPhone(null);
+            setCustomerMatches(found);
+            setCustomerMessage(locale === 'ar' ? 'الرقم ده مسجّل لأكتر من عميل، اختار العميل الصح:' : 'This number belongs to more than one customer, pick one:');
           } else {
-            setCustomerMessage(locale === 'ar' ? 'لم يتم العثور على عميل حالي. يمكنك إنشاء عميل جديد بالأسفل.' : 'No existing customer found. You can create a new customer below.');
+            clearSearchSelection();
+            setCustomerMatches([]);
+            setUnknownPhone(exactPhone);
+            setCustomerMessage(locale === 'ar' ? 'مفيش عميل بالرقم ده.' : 'No customer has this number.');
           }
-        })
-        .catch(() => setCustomerMessage(locale === 'ar' ? 'تعذر البحث عن العملاء الآن.' : 'Unable to search customers right now.'));
-    }, 400);
+          return;
+        }
 
-    return () => clearTimeout(timer);
+        // Still typing: suggest, but let the user choose.
+        clearSearchSelection();
+        setUnknownPhone(null);
+        if (query.length < 3) {
+          setCustomerMatches([]);
+          setCustomerMessage(null);
+          return;
+        }
+
+        const response = await fetch(`/api/customers?search=${encodeURIComponent(toAsciiDigits(query))}`);
+        if (!response.ok) throw new Error('search failed');
+        const results: Customer[] = await response.json();
+        if (cancelled) return;
+
+        setCustomerMatches(results.slice(0, 5));
+        setCustomerMessage(results.length > 0
+          ? (locale === 'ar' ? 'اختار العميل من القايمة، أو كمّل كتابة الرقم:' : 'Pick a customer, or finish typing the number:')
+          : (locale === 'ar' ? 'مفيش عميل مطابق.' : 'No matching customer.'));
+      } catch {
+        if (!cancelled) {
+          setCustomerMatches([]);
+          setCustomerMessage(locale === 'ar' ? 'تعذر البحث عن العملاء الآن.' : 'Unable to search customers right now.');
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // selectCustomerFromSearch / clearSearchSelection only use setters and refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerSearch, locale]);
+
+  const openQuickAdd = (phone?: string) => {
+    setQuickAddError(null);
+    setCustomerForm((prev) => ({ name: prev.name, phone: phone ?? prev.phone }));
+    setIsQuickAddOpen(true);
+  };
 
   useEffect(() => {
     if (!isQuickAddOpen) return;
@@ -219,37 +302,53 @@ export default function NewOrderPage() {
   }, [isQuickAddOpen]);
 
   const handleCreateCustomer = async () => {
-    if (!customerForm.name.trim() || !customerForm.phone.trim()) {
-      setCustomerMessage(locale === 'ar' ? 'اسم العميل ورقم الموبايل مطلوبان.' : 'Customer name and mobile number are required.');
+    // Same rules as the server, so mistakes show up instantly inside the dialog.
+    const validation = validateCustomerInput(customerForm);
+    if (!validation.ok) {
+      setQuickAddError({ message: CUSTOMER_ERROR_MESSAGES[validation.error][locale] });
       return;
     }
 
     setIsCreatingCustomer(true);
+    setQuickAddError(null);
     try {
       const response = await fetch('/api/customers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: customerForm.name.trim(), phone: customerForm.phone.trim() }),
+        headers: { 'Content-Type': 'application/json', 'Accept-Language': locale },
+        body: JSON.stringify(validation.value),
       });
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Failed to create customer');
+        setQuickAddError({
+          message: data.error || (locale === 'ar' ? 'فشل إنشاء العميل.' : 'Failed to create customer.'),
+          existing: data.code === 'DUPLICATE_PHONE' ? data.existingCustomer : undefined,
+        });
+        return;
       }
 
-      const newCustomer = await response.json();
-      setCustomers((prev) => [newCustomer, ...prev]);
-      setFormData((prev) => ({ ...prev, customerId: String(newCustomer.id) }));
+      const newCustomer: Customer = data;
+      selectCustomerFromSearch(newCustomer);
+      skipLookupRef.current = newCustomer.phone || '';
       setCustomerSearch(newCustomer.phone || '');
       setCustomerForm({ name: '', phone: '' });
-      setCustomerMessage(locale === 'ar' ? `تم إنشاء العميل ${newCustomer.name}.` : `Customer ${newCustomer.name} created.`);
+      setCustomerMessage(locale === 'ar' ? `تم إنشاء العميل ${newCustomer.name} واختياره.` : `Customer ${newCustomer.name} created and selected.`);
       setIsQuickAddOpen(false);
     } catch (error) {
       console.error('Failed to create customer:', error);
-      setCustomerMessage(error instanceof Error ? error.message : (locale === 'ar' ? 'فشل إنشاء العميل.' : 'Failed to create customer.'));
+      setQuickAddError({ message: locale === 'ar' ? 'فشل إنشاء العميل.' : 'Failed to create customer.' });
     } finally {
       setIsCreatingCustomer(false);
     }
+  };
+
+  const pickExistingCustomer = (customer: Customer) => {
+    selectCustomerFromSearch(customer);
+    skipLookupRef.current = customer.phone || '';
+    setCustomerSearch(customer.phone || '');
+    setCustomerForm({ name: '', phone: '' });
+    setQuickAddError(null);
+    setIsQuickAddOpen(false);
   };
 
   const getPrice = (serviceId: number, itemId: number): number => {
@@ -586,7 +685,7 @@ export default function NewOrderPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setIsQuickAddOpen(true)}
+                    onClick={() => openQuickAdd()}
                     className="inline-flex items-center gap-1 text-sm font-medium text-blue-600 transition hover:text-blue-800 hover:underline focus:outline-none focus:ring-2 focus:ring-blue-200 rounded"
                     aria-label="إضافة عميل سريع"
                   >
@@ -600,13 +699,16 @@ export default function NewOrderPage() {
                     <label className={labelClass}>ابحث برقم الموبايل</label>
                     <div className="relative">
                       <input
-                        type="text"
+                        type="tel"
+                        inputMode="tel"
                         value={customerSearch}
                         onChange={(e) => {
                           setCustomerSearch(e.target.value);
                           if (!e.target.value.trim()) {
                             setCustomerMessage(null);
-                            setFormData((prev) => ({ ...prev, customerId: '' }));
+                            setCustomerMatches([]);
+                            setUnknownPhone(null);
+                            clearSearchSelection();
                           }
                         }}
                         className={iconInputClass}
@@ -621,7 +723,11 @@ export default function NewOrderPage() {
                     <div className="relative">
                       <select
                         value={formData.customerId}
-                        onChange={(e) => setFormData({ ...formData, customerId: e.target.value })}
+                        onChange={(e) => {
+                          // A pick from the list is the user's choice; the search must not undo it.
+                          searchSelectedIdRef.current = null;
+                          setFormData({ ...formData, customerId: e.target.value });
+                        }}
                         className={`${iconInputClass} appearance-none`}
                         required
                       >
@@ -638,6 +744,33 @@ export default function NewOrderPage() {
                   </div>
 
                   {customerMessage && <p className="text-sm text-slate-600">{customerMessage}</p>}
+
+                  {customerMatches.length > 0 && (
+                    <ul className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white">
+                      {customerMatches.map((match) => (
+                        <li key={match.id}>
+                          <button
+                            type="button"
+                            onClick={() => selectCustomerFromSearch(match)}
+                            className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-start text-sm transition hover:bg-blue-50 focus:bg-blue-50 focus:outline-none"
+                          >
+                            <span className="font-medium text-slate-800">{match.name}</span>
+                            <span className="text-slate-500" dir="ltr">{match.phone || '—'}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {unknownPhone && (
+                    <button
+                      type="button"
+                      onClick={() => openQuickAdd(unknownPhone)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 transition hover:bg-blue-100"
+                    >
+                      + {locale === 'ar' ? `إضافة عميل جديد بالرقم ${unknownPhone}` : `Add a new customer with ${unknownPhone}`}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1122,12 +1255,21 @@ export default function NewOrderPage() {
                 <span className="w-8" />
               </div>
 
-              <div className="space-y-4">
+              <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleCreateCustomer();
+                }}
+              >
                 <div>
-                  <label className={labelClass}>اسم العميل</label>
+                  <label htmlFor="quick-add-name" className={labelClass}>اسم العميل</label>
                   <input
+                    id="quick-add-name"
                     type="text"
                     value={customerForm.name}
+                    maxLength={255}
+                    autoFocus
                     onChange={(e) => setCustomerForm({ ...customerForm, name: e.target.value })}
                     className={inputClass}
                     placeholder="اكتب اسم العميل"
@@ -1135,28 +1277,44 @@ export default function NewOrderPage() {
                 </div>
 
                 <div>
-                  <label className={labelClass}>رقم الموبايل</label>
+                  <label htmlFor="quick-add-phone" className={labelClass}>رقم الموبايل</label>
                   <div className="relative">
                     <input
-                      type="text"
+                      id="quick-add-phone"
+                      type="tel"
+                      inputMode="tel"
                       value={customerForm.phone}
                       onChange={(e) => setCustomerForm({ ...customerForm, phone: e.target.value })}
                       className={iconInputClass}
-                      placeholder="اكتب رقم الموبايل"
+                      placeholder="01xxxxxxxxx"
                     />
                     <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-slate-400">📱</span>
                   </div>
                 </div>
 
+                {quickAddError && (
+                  <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                    <p>{quickAddError.message}</p>
+                    {quickAddError.existing && (
+                      <button
+                        type="button"
+                        onClick={() => pickExistingCustomer(quickAddError.existing!)}
+                        className="mt-2 inline-flex items-center rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-red-700 shadow-sm ring-1 ring-red-200 transition hover:bg-red-100"
+                      >
+                        {`اختيار ${quickAddError.existing.name} (${quickAddError.existing.phone})`}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button
-                  type="button"
-                  onClick={handleCreateCustomer}
+                  type="submit"
                   disabled={isCreatingCustomer}
                   className="w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white transition hover:bg-slate-800 disabled:bg-slate-400"
                 >
                   {isCreatingCustomer ? t('common.loading') : 'إنشاء عميل جديد'}
                 </button>
-              </div>
+              </form>
             </div>
           </div>
         )}

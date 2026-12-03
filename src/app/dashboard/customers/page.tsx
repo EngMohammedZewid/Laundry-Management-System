@@ -1,9 +1,11 @@
 'use client';
 
 import DashboardLayout from '@/components/DashboardLayout';
+import { useAuth } from '@/contexts/AuthContext';
 import { useLocale } from '@/contexts/LocaleContext';
 import { useEffect, useState } from 'react';
 import { formatDate } from '@/lib/utils';
+import { CUSTOMER_ERROR_MESSAGES, validateCustomerInput } from '@/lib/customer-validation';
 
 interface Customer {
   id: number;
@@ -15,8 +17,14 @@ interface Customer {
 }
 
 export default function CustomersPage() {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
+  const { user } = useAuth();
+  // Only managers and admins may delete; the server enforces the same rule.
+  const canDelete = user?.role === 'admin' || user?.role === 'manager';
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [showModal, setShowModal] = useState(false);
@@ -56,26 +64,47 @@ export default function CustomersPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
+    // Same rules as the server, so problems show up instantly inside the form.
+    const validation = validateCustomerInput(formData);
+    if (!validation.ok) {
+      setFormError(CUSTOMER_ERROR_MESSAGES[validation.error][locale]);
+      return;
+    }
+
+    setIsSaving(true);
+    setFormError(null);
     try {
       const url = editingCustomer ? `/api/customers/${editingCustomer.id}` : '/api/customers';
       const method = editingCustomer ? 'PUT' : 'POST';
-      
+
       const response = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        headers: { 'Content-Type': 'application/json', 'Accept-Language': locale },
+        body: JSON.stringify(validation.value),
       });
 
-      if (response.ok) {
-        setShowModal(false);
-        setFormData({ name: '', phone: '', address: '', notes: '' });
-        setEditingCustomer(null);
-        fetchCustomers();
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        setFormError(data.error || (locale === 'ar' ? 'تعذّر حفظ العميل' : 'Failed to save customer'));
+        return;
       }
+
+      closeModal();
+      fetchCustomers();
     } catch (error) {
       console.error('Failed to save customer:', error);
+      setFormError(locale === 'ar' ? 'تعذّر حفظ العميل' : 'Failed to save customer');
+    } finally {
+      setIsSaving(false);
     }
+  };
+
+  const closeModal = () => {
+    setShowModal(false);
+    setEditingCustomer(null);
+    setFormError(null);
+    setFormData({ name: '', phone: '', address: '', notes: '' });
   };
 
   const handleEdit = (customer: Customer) => {
@@ -86,19 +115,25 @@ export default function CustomersPage() {
       address: customer.address || '',
       notes: customer.notes || '',
     });
+    setFormError(null);
     setShowModal(true);
   };
 
   const handleDelete = async (id: number) => {
     if (!confirm(t('common.confirm'))) return;
-    
+
+    setListError(null);
     try {
-      const response = await fetch(`/api/customers/${id}`, { method: 'DELETE' });
-      if (response.ok) {
-        fetchCustomers();
+      const response = await fetch(`/api/customers/${id}`, { method: 'DELETE', headers: { 'Accept-Language': locale } });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        setListError(data.error || (locale === 'ar' ? 'تعذّر حذف العميل' : 'Failed to delete customer'));
+        return;
       }
+      fetchCustomers();
     } catch (error) {
       console.error('Failed to delete customer:', error);
+      setListError(locale === 'ar' ? 'تعذّر حذف العميل' : 'Failed to delete customer');
     }
   };
 
@@ -111,6 +146,7 @@ export default function CustomersPage() {
           <button
             onClick={() => {
               setEditingCustomer(null);
+              setFormError(null);
               setFormData({ name: '', phone: '', address: '', notes: '' });
               setShowModal(true);
             }}
@@ -139,6 +175,10 @@ export default function CustomersPage() {
           </form>
         </div>
 
+        {listError && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{listError}</div>
+        )}
+
         {/* Customers Table */}
         <div className="bg-white rounded-lg shadow-sm overflow-hidden">
           {isLoading ? (
@@ -148,7 +188,7 @@ export default function CustomersPage() {
             </div>
           ) : customers.length === 0 ? (
             <div className="text-center py-12 text-gray-500">
-              No customers found
+              {locale === 'ar' ? 'لا يوجد عملاء' : 'No customers found'}
             </div>
           ) : (
             <table className="w-full">
@@ -199,12 +239,14 @@ export default function CustomersPage() {
                       >
                         {t('common.edit')}
                       </button>
-                      <button
-                        onClick={() => handleDelete(customer.id)}
-                        className="text-red-600 hover:text-red-900"
-                      >
-                        {t('common.delete')}
-                      </button>
+                      {canDelete && (
+                        <button
+                          onClick={() => handleDelete(customer.id)}
+                          className="text-red-600 hover:text-red-900"
+                        >
+                          {t('common.delete')}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -236,10 +278,13 @@ export default function CustomersPage() {
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
-                  {t('customers.phone')}
+                  {t('customers.phone')} *
                 </label>
                 <input
                   type="tel"
+                  inputMode="tel"
+                  required
+                  placeholder="01xxxxxxxxx"
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
@@ -267,20 +312,20 @@ export default function CustomersPage() {
                   rows={2}
                 />
               </div>
+              {formError && (
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</div>
+              )}
               <div className="flex gap-2 pt-4">
                 <button
                   type="submit"
-                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+                  disabled={isSaving}
+                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white rounded-lg transition-colors"
                 >
-                  {t('common.save')}
+                  {isSaving ? t('common.loading') : t('common.save')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowModal(false);
-                    setEditingCustomer(null);
-                    setFormData({ name: '', phone: '', address: '', notes: '' });
-                  }}
+                  onClick={closeModal}
                   className="flex-1 px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded-lg transition-colors"
                 >
                   {t('common.cancel')}
