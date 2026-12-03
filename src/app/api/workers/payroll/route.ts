@@ -3,6 +3,7 @@ import { db } from '@/db';
 import { workerTransactions, workers } from '@/db/schema';
 import { getAuthUser, isManagerOrAbove } from '@/lib/auth';
 import { desc, eq } from 'drizzle-orm';
+import { businessDateTimeToInstant } from '@/lib/business-time';
 
 const allowedTransactionTypes = ['wage', 'advance', 'deduction', 'bonus'];
 
@@ -64,12 +65,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Worker not found' }, { status: 404 });
     }
 
+    // A bare YYYY-MM-DD from the form names a Cairo calendar day.
+    const parsedTransactionDate = !transactionDate
+      ? new Date()
+      : /^\d{4}-\d{2}-\d{2}$/.test(String(transactionDate).trim())
+        ? businessDateTimeToInstant(String(transactionDate).trim())
+        : new Date(String(transactionDate));
+    if (!parsedTransactionDate || Number.isNaN(parsedTransactionDate.getTime())) {
+      return NextResponse.json({ error: 'Invalid transaction date' }, { status: 400 });
+    }
+
     const [record] = await db.insert(workerTransactions).values({
       workerId: workerIdNumber,
       transactionType,
       amount: String(amountNumber.toFixed(2)),
       description: description ? String(description).trim() : null,
-      transactionDate: transactionDate ? new Date(transactionDate) : new Date(),
+      transactionDate: parsedTransactionDate,
       createdById: user.id,
     }).returning();
 

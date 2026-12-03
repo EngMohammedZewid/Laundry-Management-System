@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { db, ensureFinancialTables } from '@/db';
 import { activityLogs, operatingExpenses, posTransactions } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
-import { isManagementRole, resolveFinancialDateRange } from '@/lib/financial';
+import { BUSINESS_TIMEZONE, isManagementRole, resolveFinancialDateRange } from '@/lib/financial';
 import { compareNormalizedAmounts, normalizeMoneyInput } from '@/lib/money';
 import { computeExpectedBalance, lockActiveSession, updateExpectedBalanceSnapshot } from '@/lib/pos';
 import { POS_ERROR_MESSAGES } from '@/lib/pos-close';
@@ -33,8 +33,8 @@ export async function GET(request: NextRequest) {
         pt.reference AS linked_pos_reference
       FROM operating_expenses oe
       LEFT JOIN pos_transactions pt ON pt.id = oe.pos_transaction_id
-      WHERE oe.expense_date >= ${range.startTimestamp}::timestamp
-        AND oe.expense_date < ${range.endTimestamp}::timestamp
+      WHERE oe.expense_date >= (${range.startTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
+        AND oe.expense_date < (${range.endTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
       ORDER BY oe.expense_date DESC, oe.id DESC
     `);
 
@@ -139,7 +139,7 @@ export async function POST(request: NextRequest) {
           ${amount.normalized}::numeric(10,2),
           ${paymentMethod},
           ${description},
-          ${expenseTimestamp}::timestamp,
+          (${expenseTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text),
           ${linkedPosTransaction?.id ?? null},
           ${user.id}
         )

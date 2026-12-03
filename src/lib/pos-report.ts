@@ -42,8 +42,7 @@ export async function buildSessionReport(
 ): Promise<PosSessionReport> {
   const summary = await computeExpectedBalance(executor, session.id, session.openingBalance);
 
-  // The window is read from the session row itself: both columns are timestamps without a
-  // timezone written by the database, so comparing them in SQL avoids any offset shift.
+  // The window is read from the session row itself, so the comparison stays in SQL.
   const nonCashResult = await executor.execute(sql`
     SELECT
       ip.payment_method,

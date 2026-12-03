@@ -6,6 +6,7 @@ import { isNonNegativeAmount, normalizeMoneyInput } from '@/lib/money';
 import { canUsePos } from '@/lib/pos';
 import { PosError, businessDate, canCloseSession, canSeeExpectedCash } from '@/lib/pos-close';
 import { buildSessionReport } from '@/lib/pos-report';
+import { BUSINESS_TIMEZONE } from '@/lib/financial';
 import { detectRequestLocale } from '@/lib/request-locale';
 import { desc, eq, like, sql } from 'drizzle-orm';
 
@@ -75,10 +76,11 @@ export async function GET(request: NextRequest) {
 
     const report = await buildSessionReport(db, activeSession, { includeExpected: showExpected });
 
-    // Compared in the database: opened_at is stored in the database's local time without a
-    // timezone, so reading it into JS would shift it by the UTC offset.
+    // Business days are Cairo calendar days, whatever timezone the database session uses.
     const staleResult = await db.execute(sql`
-      SELECT (opened_at::date < now()::date) AS stale FROM pos_sessions WHERE id = ${activeSession.id}
+      SELECT ((opened_at AT TIME ZONE ${BUSINESS_TIMEZONE}::text)::date
+              < (now() AT TIME ZONE ${BUSINESS_TIMEZONE}::text)::date) AS stale
+      FROM pos_sessions WHERE id = ${activeSession.id}
     `);
     const isStale = Boolean((staleResult.rows[0] as { stale?: boolean } | undefined)?.stale);
 

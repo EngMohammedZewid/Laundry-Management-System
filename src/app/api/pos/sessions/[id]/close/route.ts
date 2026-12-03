@@ -68,10 +68,8 @@ export async function POST(
           cashCount: count.counts,
           varianceReason: varianceReason || null,
           isOpen: false,
-          // Database clock, like opened_at and every default timestamp: the column has no
-          // timezone and the database runs on local time, while a JS Date is written as UTC.
-          // Mixing the two made sessions look closed before they opened and cut the Z
-          // report's card/transfer window short.
+          // Database clock, the same source as opened_at and the payment timestamps the
+          // Z report compares against.
           closedAt: sql`now()`,
         })
         .where(eq(posSessions.id, session.id))

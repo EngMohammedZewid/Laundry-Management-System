@@ -1,5 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+import { TIMESTAMPTZ_MIGRATION_SQL } from "./timestamptz-migration";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -15,6 +16,9 @@ export const pool =
   globalForDb.__arenaNextJsPostgresqlPool ??
   new Pool({
     connectionString: databaseUrl,
+    // Pin the session clock so now(), date casts and timestamp literals
+    // always mean Cairo time, whatever the server's default is.
+    options: "-c TimeZone=Africa/Cairo",
   });
 
 if (process.env.NODE_ENV !== "production") {
@@ -55,7 +59,7 @@ export async function ensureOrderColumns() {
     await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_notes text;`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS stage varchar(100) DEFAULT 'general';`);
     await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS status varchar(50) DEFAULT 'assigned';`);
-    await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS completed_at timestamp;`);
+    await pool.query(`ALTER TABLE order_workers ADD COLUMN IF NOT EXISTS completed_at timestamptz;`);
   } catch (error) {
     console.error('Failed to ensure order columns:', error);
   }
@@ -69,10 +73,10 @@ export async function ensureFinancialTables() {
         amount numeric(10,2) NOT NULL,
         payment_method varchar(50) NOT NULL,
         description text NOT NULL,
-        expense_date timestamp NOT NULL DEFAULT now(),
+        expense_date timestamptz NOT NULL DEFAULT now(),
         pos_transaction_id integer REFERENCES pos_transactions(id),
         created_by_id integer NOT NULL REFERENCES users(id),
-        created_at timestamp NOT NULL DEFAULT now()
+        created_at timestamptz NOT NULL DEFAULT now()
       );
     `);
     await pool.query(`CREATE INDEX IF NOT EXISTS operating_expenses_expense_date_idx ON operating_expenses (expense_date);`);
@@ -81,6 +85,24 @@ export async function ensureFinancialTables() {
   } catch (error) {
     console.error('Failed to ensure financial tables:', error);
   }
+}
+
+let timestampColumnsReady: Promise<void> | null = null;
+
+/**
+ * Runs migrations/0006 (all timestamp columns -> timestamptz) once per process.
+ * Safe to call concurrently and across processes: the SQL is idempotent and
+ * serialized with an advisory lock.
+ */
+export function ensureTimestampColumns(): Promise<void> {
+  timestampColumnsReady ??= pool
+    .query(TIMESTAMPTZ_MIGRATION_SQL)
+    .then(() => undefined)
+    .catch((error) => {
+      timestampColumnsReady = null;
+      console.error('Failed to convert timestamp columns to timestamptz:', error);
+    });
+  return timestampColumnsReady;
 }
 
 // ALTER TABLE takes a table lock even when the column exists, so run it once per server
@@ -100,6 +122,9 @@ export function ensurePosColumns(): Promise<void> {
   return posColumnsReady;
 }
 
-void ensureOrderColumns();
-void ensureFinancialTables();
-void ensurePosColumns();
+void (async () => {
+  await ensureOrderColumns();
+  await ensureFinancialTables();
+  await ensureTimestampColumns();
+  await ensurePosColumns();
+})();

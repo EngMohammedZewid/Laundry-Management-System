@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { db, ensureFinancialTables } from '@/db';
 import { getAuthUser } from '@/lib/auth';
-import { isCashierRole, resolveFinancialDateRange } from '@/lib/financial';
+import { BUSINESS_TIMEZONE, isCashierRole, resolveFinancialDateRange } from '@/lib/financial';
 
 const MOVEMENT_TYPES = new Set([
   'customer_payment',
@@ -90,8 +90,8 @@ export async function GET(request: NextRequest) {
         LEFT JOIN customers c ON c.id = i.customer_id
         LEFT JOIN users u ON u.id = ip.created_by_id
         LEFT JOIN first_invoice_payments fp ON fp.invoice_id = ip.invoice_id
-        WHERE ip.payment_date >= ${range.startTimestamp}::timestamp
-          AND ip.payment_date < ${range.endTimestamp}::timestamp
+        WHERE ip.payment_date >= (${range.startTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
+          AND ip.payment_date < (${range.endTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
       ),
       expense_ledger AS (
         SELECT
@@ -117,8 +117,8 @@ export async function GET(request: NextRequest) {
           NULL::integer AS order_id
         FROM operating_expenses oe
         LEFT JOIN users u ON u.id = oe.created_by_id
-        WHERE oe.expense_date >= ${range.startTimestamp}::timestamp
-          AND oe.expense_date < ${range.endTimestamp}::timestamp
+        WHERE oe.expense_date >= (${range.startTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
+          AND oe.expense_date < (${range.endTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
       ),
       worker_ledger AS (
         SELECT
@@ -138,8 +138,8 @@ export async function GET(request: NextRequest) {
         LEFT JOIN workers w ON w.id = wt.worker_id
         LEFT JOIN users u ON u.id = wt.created_by_id
         WHERE wt.transaction_type IN ('wage', 'advance')
-          AND wt.transaction_date >= ${range.startTimestamp}::timestamp
-          AND wt.transaction_date < ${range.endTimestamp}::timestamp
+          AND wt.transaction_date >= (${range.startTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
+          AND wt.transaction_date < (${range.endTimestamp}::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}::text)
       ),
       unified AS (
         SELECT * FROM payment_ledger
