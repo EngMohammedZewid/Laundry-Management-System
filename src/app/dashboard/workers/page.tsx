@@ -556,10 +556,10 @@ export default function WorkersPage() {
                           <span>{entry.hoursWorked ? `${entry.hoursWorked}h` : '—'}</span>
                         </div>
                         <div className="mt-1 text-gray-600">
-                          In: {entry.checkIn ? new Date(entry.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                          In: {entry.checkIn ? new Date(entry.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) : '—'}
                         </div>
                         <div className="text-gray-600">
-                          Out: {entry.checkOut ? new Date(entry.checkOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                          Out: {entry.checkOut ? new Date(entry.checkOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' }) : '—'}
                         </div>
                         {entry.notes && <div className="mt-1 text-gray-500">{entry.notes}</div>}
                       </div>

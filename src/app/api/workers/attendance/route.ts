@@ -2,7 +2,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { workerAttendance, workers } from '@/db/schema';
 import { getAuthUser, isManagerOrAbove } from '@/lib/auth';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gte, lt } from 'drizzle-orm';
+import { businessDateTimeToInstant, businessDayBounds } from '@/lib/business-time';
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Accepts "HH:MM" (Cairo wall-clock time on `dateKey`) or a full ISO timestamp. */
+function parseAttendanceTime(dateKey: string, value: unknown): Date | null | undefined {
+  if (value === null || value === undefined || value === '') return null;
+  const text = String(value).trim();
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(text)) {
+    return businessDateTimeToInstant(dateKey, text) ?? undefined;
+  }
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
 
 function getHoursWorked(checkIn: Date | string | null, checkOut: Date | string | null) {
   if (!checkIn || !checkOut) return null;
@@ -34,9 +48,9 @@ export async function GET(request: NextRequest) {
       query = query.where(eq(workerAttendance.workerId, workerId)) as typeof query;
     }
 
-    if (dateParam) {
-      const targetDate = new Date(dateParam);
-      query = query.where(eq(workerAttendance.date, targetDate)) as typeof query;
+    if (dateParam && DATE_KEY_PATTERN.test(dateParam)) {
+      const { start, end } = businessDayBounds(dateParam);
+      query = query.where(and(gte(workerAttendance.date, start), lt(workerAttendance.date, end))) as typeof query;
     }
 
     const result = await query.orderBy(desc(workerAttendance.date), desc(workerAttendance.checkIn ?? workerAttendance.createdAt));
@@ -72,10 +86,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Worker not found' }, { status: 404 });
     }
 
-    const parsedCheckIn = checkIn ? new Date(checkIn) : null;
-    const parsedCheckOut = checkOut ? new Date(checkOut) : null;
+    const dateKey = String(date).trim().slice(0, 10);
+    const attendanceDate = DATE_KEY_PATTERN.test(dateKey) ? businessDateTimeToInstant(dateKey) : null;
+    if (!attendanceDate) {
+      return NextResponse.json({ error: 'Invalid date' }, { status: 400 });
+    }
 
-    if ((parsedCheckIn && Number.isNaN(parsedCheckIn.getTime())) || (parsedCheckOut && Number.isNaN(parsedCheckOut.getTime()))) {
+    const parsedCheckIn = parseAttendanceTime(dateKey, checkIn);
+    const parsedCheckOut = parseAttendanceTime(dateKey, checkOut);
+
+    if (parsedCheckIn === undefined || parsedCheckOut === undefined) {
       return NextResponse.json({ error: 'Invalid check-in or check-out time' }, { status: 400 });
     }
 
@@ -85,7 +105,7 @@ export async function POST(request: NextRequest) {
 
     const [attendance] = await db.insert(workerAttendance).values({
       workerId: workerIdNumber,
-      date: new Date(date),
+      date: attendanceDate,
       checkIn: parsedCheckIn,
       checkOut: parsedCheckOut,
       hoursWorked: getHoursWorked(parsedCheckIn, parsedCheckOut) ? String(getHoursWorked(parsedCheckIn, parsedCheckOut)) : null,

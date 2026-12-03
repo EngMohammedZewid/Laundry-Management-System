@@ -1,4 +1,6 @@
-export const BUSINESS_TIMEZONE = 'Africa/Cairo';
+import { BUSINESS_TIMEZONE } from './business-time';
+
+export { BUSINESS_TIMEZONE };
 
 export type FinancialRangePreset = 'today' | 'last7' | 'thisMonth' | 'previousMonth' | 'custom';
 
