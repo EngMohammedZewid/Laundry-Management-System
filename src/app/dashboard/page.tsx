@@ -155,20 +155,6 @@ export default function DashboardPage() {
       icon: '👷',
       color: 'bg-indigo-500',
     },
-    {
-      title: locale === 'en' ? 'Today Revenue' : 'إيرادات اليوم',
-      value: formatCurrency(stats.todayRevenue, locale),
-      description: locale === 'en' ? 'Sales value from today\'s non-cancelled orders.' : 'قيمة مبيعات الطلبات المنشأة اليوم (مع استبعاد الملغاة).',
-      icon: '💰',
-      color: 'bg-green-600',
-    },
-    {
-      title: locale === 'en' ? 'Actual Collected Today' : 'المقبوض الفعلي اليوم',
-      value: formatCurrency(stats.todayActualCollection, locale),
-      description: locale === 'en' ? 'Net cash-in today: payments minus refunds.' : 'صافي المقبوض اليوم: المدفوعات ناقص المرتجعات.',
-      icon: '🏦',
-      color: 'bg-emerald-700',
-    },
   ];
 
   return (
