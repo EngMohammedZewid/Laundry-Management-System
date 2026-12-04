@@ -21,8 +21,10 @@ git pull
 من فولدر المشروع الأساسي:
 
 ```powershell
-git archive --format=zip -o "$HOME\Desktop\laundry-system.zip" main
+git archive --format=zip -o "$([Environment]::GetFolderPath('Desktop'))\laundry-system.zip" main
 ```
+
+الملف هيتعمل على الديسكتوب (حتى لو الديسكتوب جوه OneDrive).
 
 الملف ده فيه الكود بس: **من غير** كلمات سر، ومن غير `node_modules`، ومن غير `.git`.
 انسخ `laundry-system.zip` على الفلاشة.
@@ -99,10 +101,10 @@ npm ci
 ```
 
 ### 7) اعمل الجداول
-اكتب كلمة سر `postgres` مكان `PASSWORD_HERE`:
+الأمر ده بياخد عنوان القاعدة من `.env.local` لوحده:
 
 ```powershell
-npx drizzle-kit push --dialect=postgresql --schema=./src/db/schema.ts --url="postgresql://postgres:PASSWORD_HERE@localhost:5432/laundry_db"
+npx drizzle-kit push
 ```
 
 لازم يطلع في الآخر `[✓] Changes applied`.
@@ -164,7 +166,7 @@ npm run build
 ### نسخة احتياطية من البيانات (اعملها بانتظام)
 
 ```powershell
-& "C:\Program Files\PostgreSQL\18\bin\pg_dump.exe" -U postgres -Fc -f "$HOME\Desktop\laundry-backup-$(Get-Date -Format yyyy-MM-dd).dump" laundry_db
+& "C:\Program Files\PostgreSQL\18\bin\pg_dump.exe" -U postgres -Fc -f "$([Environment]::GetFolderPath('Desktop'))\laundry-backup-$(Get-Date -Format yyyy-MM-dd).dump" laundry_db
 ```
 
 انسخ ملف الـ `.dump` على فلاشة أو مكان تاني.
@@ -205,7 +207,7 @@ npm run build
 | المشكلة | الحل |
 |---|---|
 | `node` أو `npm` مش معروف | اقفل PowerShell وافتح واحد جديد بعد تنزيل Node.js |
-| `password authentication failed` | كلمة سر `postgres` غلط في `.env.local` أو في الأمر |
+| `password authentication failed` | كلمة سر `postgres` غلط في `.env.local` |
 | `DATABASE_URL is not set` | ملف `.env.local` مش في `C:\LaundrySystem`، أو اسمه اتحفظ `.env.local.txt` (في Notepad اختار *All files*) |
 | تسجيل الدخول بيرفض بخطأ سيرفر | `JWT_SECRET` ناقص أو أقصر من 32 حرف في `.env.local` |
 | "محاولات دخول غلط كتير" | استنى 15 دقيقة، أو اقفل البرنامج وشغّله تاني |
