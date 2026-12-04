@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { orders, orderItems, customers, users, services, items as itemsTable, activityLogs, orderWorkers, workers } from '@/db/schema';
 import { getAuthUser } from '@/lib/auth';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 export async function GET(
   request: NextRequest,
@@ -88,27 +88,43 @@ export async function PUT(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { id } = await params;
-    const body = await request.json();
-    const { status, deliveryMethod, deliveryAddress, notes } = body;
+    const orderId = Number((await params).id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return NextResponse.json({ error: 'Order not found' }, { status: 404 });
+    }
+    const body = await request.json().catch(() => null);
 
-    const updateData: any = {
-      updatedAt: new Date(),
+    // Status is not editable here: it changes only through /api/orders/[id]/status and the
+    // delivery routes, which enforce the allowed transitions, roles and payment rules.
+    // Accepting it here let any signed-in user mark an unpaid order as delivered.
+    if (body && 'status' in body) {
+      return NextResponse.json(
+        { error: 'Use /api/orders/[id]/status to change an order status.' },
+        { status: 400 }
+      );
+    }
+
+    const updateData: Record<string, unknown> = {
+      updatedAt: sql`now()`,
     };
 
-    if (status) updateData.status = status;
-    if (deliveryMethod) updateData.deliveryMethod = deliveryMethod;
-    if (deliveryAddress !== undefined) updateData.deliveryAddress = deliveryAddress;
-    if (notes !== undefined) updateData.notes = notes;
-
-    if (status === 'completed') {
-      updateData.completedAt = new Date();
+    if (body?.deliveryMethod !== undefined) {
+      if (body.deliveryMethod !== 'pickup' && body.deliveryMethod !== 'delivery') {
+        return NextResponse.json({ error: 'Invalid delivery method' }, { status: 400 });
+      }
+      updateData.deliveryMethod = body.deliveryMethod;
+    }
+    if (body?.deliveryAddress !== undefined) {
+      updateData.deliveryAddress = typeof body.deliveryAddress === 'string' ? body.deliveryAddress.trim().slice(0, 1000) || null : null;
+    }
+    if (body?.notes !== undefined) {
+      updateData.notes = typeof body.notes === 'string' ? body.notes.slice(0, 2000) || null : null;
     }
 
     const [order] = await db
       .update(orders)
       .set(updateData)
-      .where(eq(orders.id, parseInt(id)))
+      .where(eq(orders.id, orderId))
       .returning();
 
     if (!order) {
@@ -121,7 +137,7 @@ export async function PUT(
       action: 'update_order',
       entityType: 'order',
       entityId: order.id,
-      details: { orderNumber: order.orderNumber, changes: updateData },
+      details: { orderNumber: order.orderNumber, changes: { ...updateData, updatedAt: undefined } },
     });
 
     return NextResponse.json(order);

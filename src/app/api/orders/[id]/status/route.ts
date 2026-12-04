@@ -55,6 +55,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       return NextResponse.json({ error: `Invalid status transition from ${currentStatus} to ${nextStatus}` }, { status: 400 });
     }
 
+    // Workers move orders through the work (processing, ready); cancelling an order is a
+    // front-desk decision.
+    if (nextStatus === 'cancelled' && !['admin', 'manager', 'cashier'].includes(user.role)) {
+      return NextResponse.json(
+        { error: locale === 'ar' ? 'إلغاء الطلب للمدير أو الكاشير بس.' : 'Only a manager or cashier can cancel an order.' },
+        { status: 403 }
+      );
+    }
+
     if (nextStatus === 'delivered') {
       // Same rules as the delivery screen: role check, invoice fully paid, row locks.
       const result = await db.transaction((tx) => deliverOrder(tx, { orderId: Number(id), user, input: {} }));
