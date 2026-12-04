@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { TIMESTAMPTZ_MIGRATION_SQL } from "./timestamptz-migration";
+import { CATALOG_MIGRATION_SQL } from "./catalog-migration";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -122,9 +123,24 @@ export function ensurePosColumns(): Promise<void> {
   return posColumnsReady;
 }
 
+let catalogSchemaReady: Promise<void> | null = null;
+
+/** Runs migrations/0008 (categories, offered flag, one price per pair) once per process. */
+export function ensureCatalogSchema(): Promise<void> {
+  catalogSchemaReady ??= pool
+    .query(CATALOG_MIGRATION_SQL)
+    .then(() => undefined)
+    .catch((error) => {
+      catalogSchemaReady = null;
+      console.error('Failed to apply the catalog migration:', error);
+    });
+  return catalogSchemaReady;
+}
+
 void (async () => {
   await ensureOrderColumns();
   await ensureFinancialTables();
   await ensureTimestampColumns();
   await ensurePosColumns();
+  await ensureCatalogSchema();
 })();

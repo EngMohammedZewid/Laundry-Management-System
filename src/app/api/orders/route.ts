@@ -9,6 +9,25 @@ import { detectRequestLocale, localizedActiveSessionRequiredError } from '@/lib/
 import { generateInvoiceNumber, generateOrderNumber } from '@/lib/utils';
 import { resolveOrderItemUnitPrice } from '@/lib/order-items';
 
+const ORDER_ITEM_MESSAGES = {
+  INVALID_SELECTION: { ar: 'اختيار الخدمة أو الصنف غير صحيح.', en: 'Invalid service or item selection.' },
+  INVALID_QUANTITY: { ar: 'الكمية لازم تكون رقم صحيح أكبر من صفر.', en: 'Quantity must be a whole number greater than 0.' },
+  NOT_OFFERED: { ar: 'الخدمة دي مش متقدمة للصنف ده أو ملهاش سعر', en: 'This service is not offered or not priced for this item' },
+  INACTIVE: { ar: 'الخدمة أو الصنف ده موقوف', en: 'This service or item is stopped' },
+} as const;
+
+/** A problem with one order line, reported to the cashier as 400 with the line's name. */
+class OrderItemError extends Error {
+  constructor(readonly code: keyof typeof ORDER_ITEM_MESSAGES, readonly line?: string) {
+    super(code);
+  }
+
+  messageFor(locale: 'ar' | 'en'): string {
+    const message = ORDER_ITEM_MESSAGES[this.code][locale];
+    return this.line ? `${message}: ${this.line}` : message;
+  }
+}
+
 export async function GET(request: NextRequest) {
   try {
     await ensureOrderColumns();
@@ -117,21 +136,35 @@ export async function POST(request: NextRequest) {
       const quantity = Number(item.quantity);
 
       if (!Number.isFinite(serviceId) || serviceId <= 0 || !Number.isFinite(itemId) || itemId <= 0) {
-        throw new Error('Invalid service or item selection');
+        throw new OrderItemError('INVALID_SELECTION');
       }
 
       if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isInteger(quantity)) {
-        throw new Error('Quantity must be a valid integer greater than 0');
+        throw new OrderItemError('INVALID_QUANTITY');
       }
 
       const [priceRow] = await db
-        .select({ price: servicePricing.price })
+        .select({
+          price: servicePricing.price,
+          isOffered: servicePricing.isOffered,
+          serviceActive: services.isActive,
+          itemActive: catalogItems.isActive,
+          serviceName: services.nameAr,
+          itemName: catalogItems.nameAr,
+        })
         .from(servicePricing)
+        .innerJoin(services, eq(servicePricing.serviceId, services.id))
+        .innerJoin(catalogItems, eq(servicePricing.itemId, catalogItems.id))
         .where(and(eq(servicePricing.serviceId, serviceId), eq(servicePricing.itemId, itemId)))
         .limit(1);
 
-      if (!priceRow) {
-        throw new Error('Price is not configured for the selected service/item');
+      // Only an offered price for an active service and an active item can be ordered,
+      // and the price must be above zero (zero would sell the item for free).
+      if (!priceRow || !priceRow.isOffered || Number(priceRow.price) <= 0) {
+        throw new OrderItemError('NOT_OFFERED', priceRow ? `${priceRow.serviceName} - ${priceRow.itemName}` : undefined);
+      }
+      if (!priceRow.serviceActive || !priceRow.itemActive) {
+        throw new OrderItemError('INACTIVE', `${priceRow.serviceName} - ${priceRow.itemName}`);
       }
 
       const defaultUnitPrice = Number(priceRow.price);
@@ -316,6 +349,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof OrderItemError) {
+      return NextResponse.json({ error: error.messageFor(locale), code: error.code }, { status: 400 });
+    }
     if (error instanceof Error && error.message === 'ACTIVE_SESSION_REQUIRED') {
       return NextResponse.json({ error: localizedActiveSessionRequiredError(locale) }, { status: 409 });
     }

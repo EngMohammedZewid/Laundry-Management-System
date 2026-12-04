@@ -46,11 +46,24 @@ export const services = pgTable('services', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-// Items/Categories table (shirt, pants, dress, etc.)
+// Item categories (men, women, kids, household...), managed from the items page.
+// Names are unique case-insensitively (indexes in migrations/0008).
+export const itemCategories = pgTable('item_categories', {
+  id: serial('id').primaryKey(),
+  nameAr: varchar('name_ar', { length: 100 }).notNull(),
+  nameEn: varchar('name_en', { length: 100 }).notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Items (shirt, pants, dress, etc.)
 export const items = pgTable('items', {
   id: serial('id').primaryKey(),
   nameEn: varchar('name_en', { length: 255 }).notNull(),
   nameAr: varchar('name_ar', { length: 255 }).notNull(),
+  categoryId: integer('category_id').references(() => itemCategories.id),
+  // Copies of the category's names, kept in step with categoryId by the items API.
   categoryEn: varchar('category_en', { length: 100 }),
   categoryAr: varchar('category_ar', { length: 100 }),
   isActive: boolean('is_active').notNull().default(true),
@@ -64,9 +77,13 @@ export const servicePricing = pgTable('service_pricing', {
   serviceId: integer('service_id').notNull().references(() => services.id),
   itemId: integer('item_id').notNull().references(() => items.id),
   price: decimal('price', { precision: 10, scale: 2 }).notNull().default('0.00'),
+  // False when the shop deliberately doesn't offer this service for this item.
+  isOffered: boolean('is_offered').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => ({
+  servicePerItem: uniqueIndex('service_pricing_service_item_idx').on(table.serviceId, table.itemId),
+}));
 
 // Orders table
 export const orders = pgTable('orders', {

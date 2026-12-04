@@ -1,47 +1,45 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/db';
+import { db, ensureCatalogSchema } from '@/db';
 import { servicePricing, services, items, activityLogs } from '@/db/schema';
-import { getAuthUser, isManagerOrAbove } from '@/lib/auth';
-import { eq, and } from 'drizzle-orm';
+import { getAuthUser } from '@/lib/auth';
+import { eq, and, sql } from 'drizzle-orm';
+import { CatalogError, validatePrice } from '@/lib/catalog';
+import { assertCatalogManager, catalogErrorResponse } from '@/lib/catalog-server';
+import { detectRequestLocale } from '@/lib/request-locale';
 
+/**
+ * The price list. By default only offered pairs, which is what ordering needs;
+ * ?all=true also returns pairs marked "not offered" (for the pricing page).
+ */
 export async function GET(request: NextRequest) {
   try {
+    await ensureCatalogSchema();
     const user = await getAuthUser();
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const searchParams = request.nextUrl.searchParams;
-    const serviceId = searchParams.get('serviceId');
-    const itemId = searchParams.get('itemId');
+    const includeNotOffered = searchParams.get('all') === 'true';
+    const serviceId = Number(searchParams.get('serviceId'));
+    const itemId = Number(searchParams.get('itemId'));
 
-    let query = db
+    const conditions = [];
+    if (!includeNotOffered) conditions.push(eq(servicePricing.isOffered, true));
+    if (Number.isInteger(serviceId) && serviceId > 0) conditions.push(eq(servicePricing.serviceId, serviceId));
+    if (Number.isInteger(itemId) && itemId > 0) conditions.push(eq(servicePricing.itemId, itemId));
+
+    const result = await db
       .select({
         id: servicePricing.id,
         serviceId: servicePricing.serviceId,
         itemId: servicePricing.itemId,
         price: servicePricing.price,
-        service: services,
-        item: items,
+        isOffered: servicePricing.isOffered,
       })
       .from(servicePricing)
-      .leftJoin(services, eq(servicePricing.serviceId, services.id))
-      .leftJoin(items, eq(servicePricing.itemId, items.id));
+      .where(conditions.length ? and(...conditions) : undefined);
 
-    if (serviceId && itemId) {
-      query = query.where(
-        and(
-          eq(servicePricing.serviceId, parseInt(serviceId)),
-          eq(servicePricing.itemId, parseInt(itemId))
-        )
-      ) as any;
-    } else if (serviceId) {
-      query = query.where(eq(servicePricing.serviceId, parseInt(serviceId))) as any;
-    } else if (itemId) {
-      query = query.where(eq(servicePricing.itemId, parseInt(itemId))) as any;
-    }
-
-    const result = await query;
     return NextResponse.json(result);
   } catch (error) {
     console.error('Get pricing error:', error);
@@ -49,67 +47,103 @@ export async function GET(request: NextRequest) {
   }
 }
 
+async function readPair(body: any) {
+  const serviceId = Number(body?.serviceId);
+  const itemId = Number(body?.itemId);
+  if (!Number.isInteger(serviceId) || serviceId <= 0) throw new CatalogError('SERVICE_NOT_FOUND', 400);
+  if (!Number.isInteger(itemId) || itemId <= 0) throw new CatalogError('ITEM_NOT_FOUND', 400);
+
+  const [service] = await db.select({ id: services.id }).from(services).where(eq(services.id, serviceId)).limit(1);
+  if (!service) throw new CatalogError('SERVICE_NOT_FOUND', 404);
+  const [item] = await db.select({ id: items.id }).from(items).where(eq(items.id, itemId)).limit(1);
+  if (!item) throw new CatalogError('ITEM_NOT_FOUND', 404);
+
+  return { serviceId, itemId };
+}
+
+/** Set the price of one pair (and mark it offered): { serviceId, itemId, price }. Price must be > 0. */
 export async function POST(request: NextRequest) {
+  const locale = detectRequestLocale(request);
+
   try {
+    await ensureCatalogSchema();
     const user = await getAuthUser();
-    if (!user || !isManagerOrAbove(user)) {
+    if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    assertCatalogManager(user);
 
-    const body = await request.json();
-    const { serviceId, itemId, price } = body;
+    const body = await request.json().catch(() => null);
+    const parsed = validatePrice(body?.price);
+    if (!parsed.ok) throw new CatalogError(parsed.error, 400);
+    const { serviceId, itemId } = await readPair(body);
 
-    if (!serviceId || !itemId || price === undefined) {
-      return NextResponse.json({ error: 'Service, item, and price are required' }, { status: 400 });
-    }
+    // One row per pair (unique index), so concurrent saves can't create duplicates.
+    const [row] = await db
+      .insert(servicePricing)
+      .values({ serviceId, itemId, price: parsed.price, isOffered: true })
+      .onConflictDoUpdate({
+        target: [servicePricing.serviceId, servicePricing.itemId],
+        set: { price: parsed.price, isOffered: true, updatedAt: sql`now()` },
+      })
+      .returning();
 
-    // Check if pricing already exists
-    const [existing] = await db
-      .select()
-      .from(servicePricing)
-      .where(
-        and(
-          eq(servicePricing.serviceId, serviceId),
-          eq(servicePricing.itemId, itemId)
-        )
-      )
-      .limit(1);
+    await db.insert(activityLogs).values({
+      userId: user.id,
+      action: 'set_pricing',
+      entityType: 'pricing',
+      entityId: row.id,
+      details: { serviceId, itemId, price: parsed.price },
+    });
 
-    let result;
-    if (existing) {
-      // Update existing
-      [result] = await db
-        .update(servicePricing)
-        .set({ price: price.toString(), updatedAt: new Date() })
-        .where(eq(servicePricing.id, existing.id))
-        .returning();
-
-      await db.insert(activityLogs).values({
-        userId: user.id,
-        action: 'update_pricing',
-        entityType: 'pricing',
-        entityId: result.id,
-        details: { serviceId, itemId, price },
-      });
-    } else {
-      // Create new
-      [result] = await db
-        .insert(servicePricing)
-        .values({ serviceId, itemId, price: price.toString() })
-        .returning();
-
-      await db.insert(activityLogs).values({
-        userId: user.id,
-        action: 'create_pricing',
-        entityType: 'pricing',
-        entityId: result.id,
-        details: { serviceId, itemId, price },
-      });
-    }
-
-    return NextResponse.json(result);
+    return NextResponse.json(row);
   } catch (error) {
-    console.error('Create/update pricing error:', error);
+    const known = catalogErrorResponse(error, locale);
+    if (known) return known;
+    console.error('Set pricing error:', error);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
+
+/**
+ * Mark one pair as not offered: { serviceId, itemId }. The row is kept (with its last
+ * price) so the pricing page can tell "not offered" from "never priced".
+ */
+export async function DELETE(request: NextRequest) {
+  const locale = detectRequestLocale(request);
+
+  try {
+    await ensureCatalogSchema();
+    const user = await getAuthUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    assertCatalogManager(user);
+
+    const { serviceId, itemId } = await readPair(await request.json().catch(() => null));
+
+    const [row] = await db
+      .insert(servicePricing)
+      .values({ serviceId, itemId, price: '0.00', isOffered: false })
+      .onConflictDoUpdate({
+        target: [servicePricing.serviceId, servicePricing.itemId],
+        set: { isOffered: false, updatedAt: sql`now()` },
+      })
+      .returning();
+
+    await db.insert(activityLogs).values({
+      userId: user.id,
+      action: 'remove_pricing',
+      entityType: 'pricing',
+      entityId: row.id,
+      details: { serviceId, itemId },
+    });
+
+    return NextResponse.json(row);
+  } catch (error) {
+    const known = catalogErrorResponse(error, locale);
+    if (known) return known;
+    console.error('Remove pricing error:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
