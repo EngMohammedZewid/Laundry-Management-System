@@ -32,6 +32,11 @@ export async function GET(request: NextRequest) {
     }
 
     const result = await query.orderBy(desc(workers.createdAt));
+
+    // Cashiers need the list to assign workers to orders, but not wages, phones or notes.
+    if (!isManagerOrAbove(user)) {
+      return NextResponse.json(result.map((w) => ({ id: w.id, name: w.name, role: w.role, isActive: w.isActive })));
+    }
     return NextResponse.json(result);
   } catch (error) {
     console.error('Get workers error:', error);

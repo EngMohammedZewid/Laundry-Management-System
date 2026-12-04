@@ -13,6 +13,10 @@ export async function GET(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    // Wages, advances and attendance are for managers and admins only.
+    if (!isManagerOrAbove(user)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
     const workerIdParam = request.nextUrl.searchParams.get('workerId');
     const workerId = workerIdParam ? Number(workerIdParam) : null;

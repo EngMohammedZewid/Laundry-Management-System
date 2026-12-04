@@ -1,12 +1,12 @@
-import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import bcrypt from 'bcryptjs';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { users } from '@/db/schema';
+import { AUTH_COOKIE, TOKEN_LIFETIME_SECONDS, createToken, verifyToken, type UserRole } from '@/lib/auth-token';
 
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || 'your-super-secret-jwt-key-change-this-in-production'
-);
-
-export type UserRole = 'admin' | 'manager' | 'cashier' | 'worker';
+export { createToken, verifyToken };
+export type { UserRole };
 
 export interface AuthUser {
   id: number;
@@ -27,61 +27,50 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return bcrypt.compare(password, hash);
 }
 
-export async function createToken(user: AuthUser): Promise<string> {
-  const token = await new SignJWT({ ...user })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuedAt()
-    .setExpirationTime('24h')
-    .sign(JWT_SECRET);
-  
-  return token;
-}
-
-export async function verifyToken(token: string): Promise<JWTPayload | null> {
-  try {
-    const verified = await jwtVerify(token, JWT_SECRET);
-    const payload = verified.payload as any;
-    
-    if (!payload.id || !payload.username || !payload.fullName || !payload.role) {
-      return null;
-    }
-    
-    return {
-      id: payload.id,
-      username: payload.username,
-      fullName: payload.fullName,
-      role: payload.role,
-    };
-  } catch (error) {
-    return null;
-  }
-}
-
+/**
+ * The signed-in user, or null. Besides checking the token's signature and expiry, the
+ * user is read from the database, so a deactivated account loses access at once and a
+ * role change applies on the next request, instead of when the 24-hour token expires.
+ */
 export async function getAuthUser(): Promise<AuthUser | null> {
   const cookieStore = await cookies();
-  const token = cookieStore.get('auth-token')?.value;
-  
+  const token = cookieStore.get(AUTH_COOKIE)?.value;
   if (!token) {
     return null;
   }
-  
-  return await verifyToken(token);
+
+  const claims = await verifyToken(token);
+  if (!claims) {
+    return null;
+  }
+
+  const [user] = await db
+    .select({ id: users.id, username: users.username, fullName: users.fullName, role: users.role, isActive: users.isActive })
+    .from(users)
+    .where(eq(users.id, claims.id))
+    .limit(1);
+
+  if (!user || !user.isActive) {
+    return null;
+  }
+
+  return { id: user.id, username: user.username, fullName: user.fullName, role: user.role as UserRole };
 }
 
 export async function setAuthCookie(token: string): Promise<void> {
   const cookieStore = await cookies();
-  cookieStore.set('auth-token', token, {
+  cookieStore.set(AUTH_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',
-    maxAge: 60 * 60 * 24, // 24 hours
+    maxAge: TOKEN_LIFETIME_SECONDS,
     path: '/',
   });
 }
 
 export async function clearAuthCookie(): Promise<void> {
   const cookieStore = await cookies();
-  cookieStore.delete('auth-token');
+  cookieStore.delete(AUTH_COOKIE);
 }
 
 export function hasRole(user: AuthUser | null, allowedRoles: UserRole[]): boolean {
