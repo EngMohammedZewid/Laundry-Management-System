@@ -16,6 +16,7 @@ interface Order {
 interface Worker {
   id: number;
   name: string;
+  role?: string | null;
 }
 
 export default function OrdersPage() {

@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
         orderId: targetOrderId,
         workerId,
         stage: normalizedStage,
-        status: 'assigned',
+        status: 'assigned' as const,
         assignedById: user.id,
       }))
     );

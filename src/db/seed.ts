@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './load-env';
 import { db } from './index';
 import * as schema from './schema';
 import { hashPassword } from '@/lib/auth';
